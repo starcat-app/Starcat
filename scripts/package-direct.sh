@@ -6,10 +6,9 @@
 #   构建 `StarcatDirect` Release 包，生成 DMG 和 SHA256，并可选执行 notarization、
 #   staple、Sparkle appcast 生成。
 #
-# 必需环境变量：
-#   STARCAT_DIRECT_CLOUDKIT_PROFILE   本机 Direct Production 的 Developer ID provisioning profile 路径。
-#
 # 可选环境变量：
+#   STARCAT_DIRECT_CLOUDKIT_PROFILE    覆盖 Direct Production 的 Developer ID provisioning profile 路径。
+#                                     默认读取仓库根目录下的 secrets/provisioning/Starcat-Direct-CloudKit-Developer-ID.provisionprofile。
 #   STARCAT_SPARKLE_PUBLIC_ED_KEY      注入 Direct 包 Info.plist 的 Sparkle EdDSA 公钥。
 #   STARCAT_DIRECT_SIGN_IDENTITY       Direct 公开发布用签名身份，优先级高于 CODE_SIGN_IDENTITY。
 #                                     未设置时默认使用本机 Starcat Developer ID 证书。
@@ -118,9 +117,9 @@ case "$DMG_TOOL" in
     ;;
 esac
 
-DIRECT_CLOUDKIT_PROFILE="${STARCAT_DIRECT_CLOUDKIT_PROFILE:-}"
-[ -n "$DIRECT_CLOUDKIT_PROFILE" ] && [ -f "$DIRECT_CLOUDKIT_PROFILE" ] && [ -r "$DIRECT_CLOUDKIT_PROFILE" ] \
-  || fail "需要通过 STARCAT_DIRECT_CLOUDKIT_PROFILE 指定可读取的 Developer ID provisioning profile"
+DIRECT_CLOUDKIT_PROFILE="${STARCAT_DIRECT_CLOUDKIT_PROFILE:-${PROJECT_ROOT}/secrets/provisioning/Starcat-Direct-CloudKit-Developer-ID.provisionprofile}"
+[ -f "$DIRECT_CLOUDKIT_PROFILE" ] && [ -r "$DIRECT_CLOUDKIT_PROFILE" ] \
+  || fail "无法读取 Developer ID provisioning profile ${DIRECT_CLOUDKIT_PROFILE}，请检查该文件或使用 STARCAT_DIRECT_CLOUDKIT_PROFILE 指定路径"
 case "$DIRECT_CLOUDKIT_PROFILE" in
   /*) ;;
   *) DIRECT_CLOUDKIT_PROFILE="$PWD/$DIRECT_CLOUDKIT_PROFILE" ;;
