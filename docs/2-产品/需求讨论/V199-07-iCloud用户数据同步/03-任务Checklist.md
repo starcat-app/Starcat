@@ -1,8 +1,8 @@
 # V199-07 iCloud用户数据同步 · 任务Checklist
 
-> 代码基线 `feature/1.9.9@7700bd56`，规划提交 `59f132a3`。2026-12-04 双渠道 Debug 的 Development 私有库探针互通与记录清理通过。业务同步和 Production 验收待执行。
+> **当前状态：已验收。** 2026-12-11 dong4j 确认 App Store / Direct 双渠道 iCloud 用户数据同步已验收，结果已登记到 [1.9.9 迭代清单](../../../4-工程进度/版本迭代/1.9.9-迭代计划.md)。本专项从版本待验收清单移除。下文的逐项表格、签名与实测记录保留各阶段的取证状态，渠道发布以实际发布记录为准。
 
-## 审阅与实施清单
+## 历史审阅与实施清单
 
 - [x] 产品决策 07-A 至 07-E 已确认，范围见[需求文档](01-需求文档.md)。
 - [x] 两渠道 Debug 用签名产物和同一测试账号验证 Development 私有容器双向读改及清理，见[脱敏回执](05-Development互通回执.jsonl)。
@@ -13,7 +13,7 @@
 - [ ] 验证切换 iCloud/GitHub、Pro 失效、单开关启停及历史补传；检查待传字段及本地继续读写。
 - [ ] 两台 Mac 验证两种同渠道和一种跨渠道组合；记录双向数据、同步状态、错误重试、本地化和缺口，再单独申请交付验收。
 
-## 阶段、依赖与交付证据
+## 历史阶段、依赖与交付证据
 
 六组数据在验收时拆成七项，自建标签的定义和仓库关联分别检验，便于发现只同步标签名称却丢失关联的情况。
 
@@ -109,7 +109,7 @@
 
 ### 5　两台 Mac 三组合实测
 
-Production 仍是独立门禁：当前两套 Debug entitlement 只声明 Development 容器；App Store Release、Direct Release 及 Direct 分发重签 entitlement 均未声明 iCloud。共享配置未填写业务装配所需的 `STARCAT_ICLOUD_BUSINESS_CONTAINER` 和 `STARCAT_ICLOUD_BUSINESS_ENVIRONMENT`。待明确 Production 容器、两渠道签名／描述文件及部署授权。既有 Development 探针回执不能替代以下业务矩阵。
+早期预检记录：当时两套 Debug entitlement 只声明 Development 容器，App Store Release、Direct Release 及 Direct 分发重签 entitlement 均未声明 iCloud。共享配置未填写业务装配所需的 `STARCAT_ICLOUD_BUSINESS_CONTAINER` 和 `STARCAT_ICLOUD_BUSINESS_ENVIRONMENT`。下表保留当时拟定的渠道组合与取证口径。
 
 2026-12-05 本地 Development 业务验收包准备通过。用临时 Debug 构建输入设置 `iCloud.com.starcat.app.debug`／`Development`，标准 `make build-appstore` 和 `make build-direct` 均退出 `0`。两份保全副本为 Store `4479` 和 Direct `202612050730`，均为 `1.9.8-beta.3`；最终业务 Info.plist、CloudKit entitlement、同一 Apple Development 团队及签名证书与描述文件匹配均通过。互换渠道和按 Production 验证分别退出 `1`。脱敏回执见本机 `build/v19907-business-development-20261205/signing-evidence.json`。本阶段只生成并验签本地包，零 App 启动、零 CloudKit 请求；专用测试会话、账号与渠道权益、业务首次隐式 schema、对端回读及清理待另行确认。[包路径、停止判据与两机步序](04-实机测试指南.md#3-development-业务同步验收)
 
@@ -117,7 +117,7 @@ Production 仍是独立门禁：当前两套 Debug entitlement 只声明 Develop
 
 2026-12-09 修正日常 Debug 显示“当前安装版本不支持”：`project.yml` 为两渠道 Debug 注入 `iCloud.com.starcat.app.debug`／`Development`，Store Debug 显式选择具备 CloudKit 权限的描述文件。`make build-appstore` 与 `make build-direct` 均通过，最终 Store `4525`、Direct `202612091316` 的业务 Info.plist 与签入的容器、环境及 CloudKit 权限一致，双渠道签名预检通过。未启动新 App 或发起 CloudKit 业务请求；当前运行的旧实例需重启后才能检查设置状态。业务双机、Production 配置和 GUI 验收仍待完成。
 
-| 待执行组合 | 两个方向都要操作 | 必留证据 |
+| 原验收组合 | 两个方向都要操作 | 必留证据 |
 |---|---|---|
 | App Store ↔ App Store | A 新建自建标签并关联，B 改正文；交换发送端，执行入库／移出与取消订阅 | 两机系统与包版本、各自 StoreKit 权益、同步前后值、上次成功时间、待传归零或剩余原因。 |
 | Direct ↔ Direct | A 离线改笔记，B 改阅读；交换方向做正文冲突与手选，长时间离线设备再追赶删除 | 各自 Developer ID 样本、Direct License 状态、离线前后和用户选择后的实际记录，含重启恢复。 |
