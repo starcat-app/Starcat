@@ -1757,8 +1757,32 @@ private struct FlowLayout: Layout {
 // MARK: - 数据与存储
 //
 // 页面按存储概览、缓存与生成物、草稿与会话历史、后台维护、维护与重置组织。
-// 四类用量统计沿用原组件与汇总口径；15 类明细只重新分组，不改变清理和 Finder 路由。
+// 点阵和明细共用 15 项统计，保持四类汇总口径和原有清理、Finder 路由。
 // 草稿与会话历史有独立分组，但“删除全部缓存”继续使用原来的执行范围，并如实说明影响。
+
+/// 单项使用系统 alert，删除全部仍由原危险区的 sheet 确认。
+private extension StorageAction {
+    var confirmationKey: String {
+        switch self {
+        case .readme: "settings.storage.clearReadme"
+        case .image: "settings.storage.clearImage"
+        case .archive: "settings.storage.clearArchive"
+        case .translation: "settings.storage.clearTranslation"
+        case .anySearch: "settings.storage.clearAnySearch"
+        case .wiki: "settings.storage.clearWiki"
+        case .issueTimeline: "settings.storage.clearIssueTimeline"
+        case .issueCommentDraft: "settings.storage.clearIssueCommentDraft"
+        case .recommendation: "settings.storage.clearRecommendation"
+        case .chatHistory: "settings.storage.clearChatHistory"
+        case .ragIndex: "settings.storage.clearRAGIndex"
+        case .ragHistory: "settings.storage.clearRAGHistory"
+        case .aiContext: "settings.storage.clearAiContext"
+        case .codeFlow: "settings.storage.clearCodeFlow"
+        case .codebaseMemory: "settings.storage.clearCodebaseMemory"
+        case .all: "settings.storage.clearAll"
+        }
+    }
+}
 
 /// 缓存统计、分类清理与后台维护；视图不直接拼接路径或改变数据生命周期。
 private struct StorageSettingsTab: View {
@@ -1767,6 +1791,7 @@ private struct StorageSettingsTab: View {
     @Environment(AppDependencies.self) private var dependencies
     @Environment(AuthSession.self) private var authSession
     @Environment(\.locale) private var locale
+    @Environment(\.starcatReduceMotion) private var reduceMotion
 
     let readmeRepository: ReadmeRepository
 
@@ -1775,7 +1800,7 @@ private struct StorageSettingsTab: View {
     @State private var isWorking: Bool = false
     @State private var isResettingAllData: Bool = false
     /// 当前显示的确认弹窗类型；nil 表示不显示。
-    @State private var pendingAction: PendingAction?
+    @State private var pendingAction: StorageAction?
     @State private var isShowingClearAllCachesSheet = false
     @State private var resetTarget: AppDataResetTarget?
     @State private var resetDidComplete = false
@@ -1784,6 +1809,10 @@ private struct StorageSettingsTab: View {
     @State private var ragIndexBytes: Int64 = 0
     @State private var ragConversationStats: RAGConversationStatistics = .empty
     @State private var isRefreshingStorageStatistics = false
+    @State private var isLoadingUsage = true
+    @State private var heldUsage: StorageCacheUsageOverviewSnapshot?
+    @State private var reduction: StorageUsageReduction?
+    @State private var highlightedItem: StorageAction?
     @State private var isContentCacheExpanded = false
     @State private var isGeneratedExpanded = false
     @State private var isIndexExpanded = false
@@ -1822,74 +1851,6 @@ private struct StorageSettingsTab: View {
     /// HOM-70：AI 对话历史磁盘存储（按 repo 多 session）。
     /// 设置页 Tab 仅消费汇总数字 + "清除全部"入口，单 session 删除由对话窗口自己管理。
     @State private var chatHistoryStore = DiskChatHistoryStore.shared
-
-    /// 行内"清理"按钮的待执行动作。
-    /// 单项缓存使用系统 alert 二次确认，保持 macOS 标准标题 / 正文层级；
-    /// "删除全部缓存"已经升级为危险区 sheet，但保留 `.all` 作为执行分支，避免复制清理代码。
-    private enum PendingAction: Identifiable {
-        case readme, image, archive, translation, anySearch, wiki, issueTimeline, issueCommentDraft, recommendation, chatHistory
-        case ragIndex, ragHistory, aiContext, codeFlow, codebaseMemory, all
-        var id: String {
-            switch self {
-            case .readme:       return "readme"
-            case .image:        return "image"
-            case .archive:      return "archive"
-            case .translation:  return "translation"
-            case .anySearch:    return "anySearch"
-            case .wiki:         return "wiki"
-            case .issueTimeline: return "issueTimeline"
-            case .issueCommentDraft: return "issueCommentDraft"
-            case .recommendation: return "recommendation"
-            case .chatHistory:  return "chatHistory"
-            case .ragIndex:     return "ragIndex"
-            case .ragHistory:   return "ragHistory"
-            case .aiContext:    return "aiContext"
-            case .codeFlow:     return "codeFlow"
-            case .codebaseMemory: return "codebaseMemory"
-            case .all:          return "all"
-            }
-        }
-        func confirmTitle(locale: Locale) -> String {
-            switch self {
-            case .readme:       return String.l10n("settings.storage.clearReadme.confirm")
-            case .image:        return String.l10n("settings.storage.clearImage.confirm")
-            case .archive:      return String.l10n("settings.storage.clearArchive.confirm")
-            case .translation:  return String.l10n("settings.storage.clearTranslation.confirm")
-            case .anySearch:    return String.l10n("settings.storage.clearAnySearch.confirm")
-            case .wiki:         return String.l10n("settings.storage.clearWiki.confirm")
-            case .issueTimeline: return String.l10n("settings.storage.clearIssueTimeline.confirm")
-            case .issueCommentDraft: return String.l10n("settings.storage.clearIssueCommentDraft.confirm")
-            case .recommendation: return String.l10n("settings.storage.clearRecommendation.confirm")
-            case .chatHistory:  return String.l10n("settings.storage.clearChatHistory.confirm")
-            case .ragIndex:     return String.l10n("settings.storage.clearRAGIndex.confirm")
-            case .ragHistory:   return String.l10n("settings.storage.clearRAGHistory.confirm")
-            case .aiContext:    return String.l10n("settings.storage.clearAiContext.confirm")
-            case .codeFlow:     return String.l10n("settings.storage.clearCodeFlow.confirm")
-            case .codebaseMemory: return String.l10n("settings.storage.clearCodebaseMemory.confirm")
-            case .all:          return String.l10n("settings.storage.clearAll.confirm")
-            }
-        }
-        func confirmMessage(locale: Locale) -> String {
-            switch self {
-            case .readme:       return String.l10n("settings.storage.clearReadme.message")
-            case .image:        return String.l10n("settings.storage.clearImage.message")
-            case .archive:      return String.l10n("settings.storage.clearArchive.message")
-            case .translation:  return String.l10n("settings.storage.clearTranslation.message")
-            case .anySearch:    return String.l10n("settings.storage.clearAnySearch.message")
-            case .wiki:         return String.l10n("settings.storage.clearWiki.message")
-            case .issueTimeline: return String.l10n("settings.storage.clearIssueTimeline.message")
-            case .issueCommentDraft: return String.l10n("settings.storage.clearIssueCommentDraft.message")
-            case .recommendation: return String.l10n("settings.storage.clearRecommendation.message")
-            case .chatHistory:  return String.l10n("settings.storage.clearChatHistory.message")
-            case .ragIndex:     return String.l10n("settings.storage.clearRAGIndex.message")
-            case .ragHistory:   return String.l10n("settings.storage.clearRAGHistory.message")
-            case .aiContext:    return String.l10n("settings.storage.clearAiContext.message")
-            case .codeFlow:     return String.l10n("settings.storage.clearCodeFlow.message")
-            case .codebaseMemory: return String.l10n("settings.storage.clearCodebaseMemory.message")
-            case .all:          return String.l10n("settings.storage.clearAll.message")
-            }
-        }
-    }
 
     /// 9 类缓存全空时,"清除全部缓存"按钮 disabled,避免无意义点击。
     /// HOM-203：AI 上下文 / CodeFlow 改读 summary.projectCount，避免触发 projects 扫描。
@@ -1961,30 +1922,20 @@ private struct StorageSettingsTab: View {
             ICloudSyncSettingsSection()
                 .id(ICloudSyncSettingsSection.navigationTarget)
 
-            // 总览独立常驻，保留四类占比、颜色及原有汇总口径，折叠明细不会隐藏统计。
-            FollowGraphCacheStatisticsView()
-
             Section {
-                StorageCacheUsageOverviewCard(snapshot: cacheUsageOverviewSnapshot)
-                HStack(spacing: 8) {
-                    Text("settings.storage.refinement.overviewNote")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    if isRefreshingStorageStatistics {
-                        ProgressView().controlSize(.small)
-                    }
-                    Button {
-                        Task { await reloadStorageStatistics(using: cleaner) }
-                    } label: {
-                        Text("settings.storage.layout.refresh")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-                    .disabled(shouldDisableStorageActions || isWorking || isRefreshingStorageStatistics)
-                }
+                StorageCacheUsageOverviewCard(
+                    snapshot: heldUsage ?? cacheUsageOverviewSnapshot,
+                    reduction: reduction,
+                    isLoading: isLoadingUsage,
+                    isRefreshing: isRefreshingStorageStatistics,
+                    isClearing: isWorking,
+                    disabled: shouldDisableStorageActions,
+                    refresh: { Task { await reloadStorageStatistics(using: cleaner) } },
+                    reveal: { revealUsage($0, using: proxy) }
+                )
             }
+
+            FollowGraphCacheStatisticsView()
 
             Section {
                 storageDisclosure(
@@ -2244,7 +2195,7 @@ private struct StorageSettingsTab: View {
                     descriptionKey: "settings.storage.layout.clearAll.help",
                     buttonTint: Color(nsColor: .systemYellow),
                     buttonForeground: .black,
-                    isDisabled: shouldDisableStorageActions || isWorking || isAllCachesEmpty
+                    isDisabled: shouldDisableStorageActions || isWorking || isAllCachesEmpty || isLoadingUsage || isRefreshingStorageStatistics
                 ) {
                     Button {
                         isShowingClearAllCachesSheet = true
@@ -2291,15 +2242,22 @@ private struct StorageSettingsTab: View {
             // 切页后让 Form 先完成布局，首次打开和已经滚动的设置窗口都能定位。
             DispatchQueue.main.async { proxy.scrollTo(target, anchor: .top) }
         }
-        .task(id: isLoggedIn) {
-            guard isLoggedIn else {
-                stats = .empty
-                return
-            }
+        .task(id: authSession.state.user?.id) {
+            statsRefreshTask?.cancel()
+            heldUsage = nil
+            reduction = nil
+            highlightedItem = nil
+            stats = .empty
+            ragIndexBytes = 0
+            ragConversationStats = .empty
+            isLoadingUsage = isLoggedIn
+            guard isLoggedIn else { return }
             if !chatHistoryStore.isMigrating {
                 settings.chatHistoryStorageKind = chatHistoryStore.storageKind
             }
-            await refreshCacheStatistics(using: cleaner)
+            await loadStorageStatistics(using: cleaner)
+            guard !Task.isCancelled else { return }
+            isLoadingUsage = false
         }
         .onChange(of: dependencies.readmePrefetchService.processed) { _, _ in
             scheduleCacheStatisticsRefresh(using: cleaner)
@@ -2311,21 +2269,8 @@ private struct StorageSettingsTab: View {
             statsRefreshTask?.cancel()
             statsRefreshTask = nil
         }
-        .task(id: isLoggedIn) {
-            guard isLoggedIn else { return }
-            // Tab 出现时强制重扫描全部产物 / 缓存目录，让用户刚生成的内容立即可见。
-            aiContextStorage.reload()
-            codeFlowStorage.reload()
-            codebaseMemoryStorage.reload()
-            translationCache.reload()
-            externalSearchCache.reload()
-            issueTimelineCache.reload()
-            issueCommentDraftCache.reload()
-            chatHistoryStore.reload()
-            await refreshRAGStorageStatistics()
-        }
         .alert(
-            pendingAction?.confirmTitle(locale: locale) ?? "",
+            pendingAction.map { String.l10n($0.confirmationKey + ".confirm") } ?? "",
             isPresented: Binding(
                 get: { pendingAction != nil },
                 set: { if !$0 { pendingAction = nil } }
@@ -2337,7 +2282,7 @@ private struct StorageSettingsTab: View {
             }
             Button("general.cancel", role: .cancel) { pendingAction = nil }
         } message: { action in
-            Text(verbatim: action.confirmMessage(locale: locale))
+            Text(verbatim: String.l10n(action.confirmationKey + ".message"))
         }
         .alert(
             "settings.storage.actionFailed",
@@ -2389,6 +2334,28 @@ private struct StorageSettingsTab: View {
     }
 
     // MARK: - 行视图 helpers
+
+    /// 展开后再让滚动容器做最小位移。保留可见的总览，清理时可以对照用量变化。
+    private func revealUsage(_ action: StorageAction, using proxy: ScrollViewProxy) {
+        guard let section = action.section else { return }
+        highlightedItem = action
+        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), completionCriteria: .removed) {
+            switch section {
+            case .content: isContentCacheExpanded = true
+            case .generated: isGeneratedExpanded = true
+            case .index: isIndexExpanded = true
+            case .history: isHistoryExpanded = true
+            }
+        } completion: {
+            // 减少动态效果时 completion 可能早于本轮 Form 布局。
+            DispatchQueue.main.async {
+                guard highlightedItem == action else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    proxy.scrollTo(action)
+                }
+            }
+        }
+    }
 
     /// 各类明细共用整行折叠入口；展开内容用显式分割线维持原生表单的行边界。
     private func storageDisclosure<Content: View>(
@@ -2447,7 +2414,7 @@ private struct StorageSettingsTab: View {
         titleKey: LocalizedStringKey,
         usageText: String,
         isEmpty: Bool,
-        action: PendingAction,
+        action: StorageAction,
         helpKey: LocalizedStringKey? = nil,
         revealItem: CacheDirectoryLocator.Item? = nil
     ) -> some View {
@@ -2474,7 +2441,7 @@ private struct StorageSettingsTab: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
-                .disabled(shouldDisableStorageActions || isWorking || isEmpty)
+                .disabled(shouldDisableStorageActions || isWorking || isEmpty || isRefreshingStorageStatistics || isLoadingUsage)
             }
             .fixedSize()
         }
@@ -2486,6 +2453,16 @@ private struct StorageSettingsTab: View {
                 row
             }
         }
+        .background {
+            if highlightedItem == action {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.12))
+                    .padding(-4)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: highlightedItem == action)
+        .id(action)
     }
 
     /// 缓存用量行统一的 Finder 打开按钮。
@@ -2517,9 +2494,20 @@ private struct StorageSettingsTab: View {
     /// 错误（避免连弹多个 alert）；这是设置页"清理"动作可接受的简化——失败极少，
     /// 用户重试即可，没必要做错误聚合。
     @MainActor
-    private func perform(action: PendingAction, using cleaner: CacheCleaner) async {
-        guard isLoggedIn else { return }
+    private func perform(action: StorageAction, using cleaner: CacheCleaner) async {
+        guard let userID = authSession.state.user?.id, !isWorking, !isRefreshingStorageStatistics else { return }
+        // 各存储的 Observable 计数会分批回写。整批完成后只用两份真实快照做一次过渡。
+        let before = cacheUsageOverviewSnapshot
+        statsRefreshTask?.cancel()
+        heldUsage = before
+        reduction = nil
+        storageActionError = nil
         isWorking = true
+        defer {
+            heldUsage = nil
+            isWorking = false
+            pendingAction = nil
+        }
         switch action {
         case .readme:
             await cleaner.clearReadmes()
@@ -2616,10 +2604,12 @@ private struct StorageSettingsTab: View {
                 if storageActionError == nil { storageActionError = error.localizedDescription }
             }
         }
+        guard authSession.state.user?.id == userID else { return }
         await refreshCacheStatistics(using: cleaner)
         await refreshRAGStorageStatistics()
-        isWorking = false
-        pendingAction = nil
+        guard authSession.state.user?.id == userID, !Task.isCancelled, storageActionError == nil else { return }
+        highlightedItem = nil
+        reduction = StorageUsageReduction(action: action, before: before, after: cacheUsageOverviewSnapshot)
     }
 
     private var ragHistoryUsageText: String {
@@ -2633,8 +2623,13 @@ private struct StorageSettingsTab: View {
 
     @MainActor
     private func refreshRAGStorageStatistics() async {
-        ragIndexBytes = (try? await dependencies.ragChunkRepository.totalBytes()) ?? 0
-        ragConversationStats = (try? await dependencies.ragConversationStore.statistics()) ?? .empty
+        let userID = authSession.state.user?.id
+        let indexBytes = try? await dependencies.ragChunkRepository.totalBytes()
+        let conversations = try? await dependencies.ragConversationStore.statistics()
+        guard !Task.isCancelled, authSession.state.user?.id == userID else { return }
+        // 读取失败不能伪装成清理成功，沿用上一份可用统计。
+        if let indexBytes { ragIndexBytes = indexBytes }
+        if let conversations { ragConversationStats = conversations }
     }
 
     /// 执行“本机恢复出厂”。真正的删除逻辑在 AppDependencies / AppDataResetService；
@@ -2692,15 +2687,31 @@ private struct StorageSettingsTab: View {
     /// 立即刷新缓存用量。预拉后台任务会持续写入 readmes/readme_contents，设置页不能只在
     /// 打开时读一次，否则用户会看到“预拉进行中但用量不变”的割裂状态。
     private func refreshCacheStatistics(using cleaner: CacheCleaner) async {
-        stats = await cleaner.loadStatistics()
+        let userID = authSession.state.user?.id
+        let result = await cleaner.loadStatistics()
+        guard !Task.isCancelled, authSession.state.user?.id == userID else { return }
+        stats = result
     }
 
     /// 手动重新统计只重读现有缓存和生成物，不触发下载、索引构建或任何清理动作。
     @MainActor
     private func reloadStorageStatistics(using cleaner: CacheCleaner) async {
-        guard !shouldDisableStorageActions, !isWorking, !isRefreshingStorageStatistics else { return }
+        guard !shouldDisableStorageActions, !isLoadingUsage, !isWorking, !isRefreshingStorageStatistics else { return }
+        statsRefreshTask?.cancel()
+        heldUsage = cacheUsageOverviewSnapshot
+        highlightedItem = nil
+        reduction = nil
         isRefreshingStorageStatistics = true
-        defer { isRefreshingStorageStatistics = false }
+        defer {
+            heldUsage = nil
+            isRefreshingStorageStatistics = false
+        }
+        await loadStorageStatistics(using: cleaner)
+    }
+
+    /// 首次进入与手动统计读取同一批来源，包括刚生成的产物与会话存储。
+    private func loadStorageStatistics(using cleaner: CacheCleaner) async {
+        let userID = authSession.state.user?.id
         aiContextStorage.reload()
         codeFlowStorage.reload()
         codebaseMemoryStorage.reload()
@@ -2711,6 +2722,7 @@ private struct StorageSettingsTab: View {
         issueCommentDraftCache.reload()
         chatHistoryStore.reload()
         await recommendationCache.reload()
+        guard !Task.isCancelled, authSession.state.user?.id == userID else { return }
         await refreshCacheStatistics(using: cleaner)
         await refreshRAGStorageStatistics()
     }
@@ -2721,13 +2733,9 @@ private struct StorageSettingsTab: View {
         guard isLoggedIn else { return }
         statsRefreshTask?.cancel()
         statsRefreshTask = Task {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            let snapshot = await cleaner.loadStatistics()
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                stats = snapshot
-            }
+            await refreshCacheStatistics(using: cleaner)
         }
     }
 
@@ -2748,25 +2756,26 @@ private struct StorageSettingsTab: View {
 
     // MARK: - 用量文案
 
-    /// Cache Usage 顶部总览：把十几种明细合并成 4 大类占比。
+    /// 账号退出后共享存储对象可能仍在切换目录，暂不展示上个账号的最大项。
     private var cacheUsageOverviewSnapshot: StorageCacheUsageOverviewSnapshot {
-        .make(
-            readmeBytes: stats.readmeBytes,
-            imageBytes: Int64(stats.imageDiskBytes),
-            archiveBytes: stats.archiveBytes,
-            translationBytes: translationCache.totalBytes,
-            externalSearchBytes: externalSearchCache.totalBytes,
-            wikiBytes: wikiCache.totalBytes,
-            issueTimelineBytes: issueTimelineCache.totalBytes,
-            issueCommentDraftBytes: issueCommentDraftCache.totalBytes,
-            recommendationBytes: recommendationCache.totalBytes,
-            chatHistoryBytes: chatHistoryStore.totalBytes,
-            ragIndexBytes: ragIndexBytes,
-            ragHistoryBytes: ragConversationStats.totalBytes,
-            aiContextBytes: aiContextStorage.totalBytes,
-            codeFlowBytes: codeFlowStorage.totalBytes,
-            codebaseMemoryBytes: codebaseMemoryStorage.totalBytes
-        )
+        guard isLoggedIn else { return .init(bytes: [:]) }
+        return .init(bytes: [
+            .readme: stats.readmeBytes,
+            .image: Int64(stats.imageDiskBytes),
+            .archive: stats.archiveBytes,
+            .translation: translationCache.totalBytes,
+            .anySearch: externalSearchCache.totalBytes,
+            .wiki: wikiCache.totalBytes,
+            .issueTimeline: issueTimelineCache.totalBytes,
+            .issueCommentDraft: issueCommentDraftCache.totalBytes,
+            .recommendation: recommendationCache.totalBytes,
+            .chatHistory: chatHistoryStore.totalBytes,
+            .ragIndex: ragIndexBytes,
+            .ragHistory: ragConversationStats.totalBytes,
+            .aiContext: aiContextStorage.totalBytes,
+            .codeFlow: codeFlowStorage.totalBytes,
+            .codebaseMemory: codebaseMemoryStorage.totalBytes
+        ])
     }
 
     private var readmeUsageText: String {
