@@ -10,10 +10,19 @@
 
 import SwiftUI
 
-/// 提示始终由原生文字承担；装饰层的帧更新不参与文案布局、焦点或详情切换。
+/// 文字和鱼群共用空态的播放周期。只有出字或光标明灭时才更新提示，不随每帧重新排版。
 struct RepoDetailNoSelectionPlaceholder: View {
     private let titleKey: LocalizedStringKey?
     private let messageKey: LocalizedStringKey
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.starcatReduceMotion) private var reduceMotion
+    @Environment(\.starcatContinuousAnimationsPaused) private var paused
+    @State private var windowVisible = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var resting = false
+    @State private var glyphCount = 0
+    @State private var typewriter = RepoDetailTypewriter.typing(0)
 
     init(titleKey: LocalizedStringKey? = nil, messageKey: LocalizedStringKey = "empty.selectFromList") {
         self.titleKey = titleKey
@@ -21,49 +30,143 @@ struct RepoDetailNoSelectionPlaceholder: View {
     }
 
     var body: some View {
+        let suppressMotion = reduceMotion || lowPower || paused
+        let active = windowVisible && appearsActive && scenePhase == .active && !suppressMotion
+        let staticPrompt = suppressMotion || resting || (windowVisible && !active)
         ZStack {
-            RepoFishBackground()
+            RepoFishBackground(active: active, resting: $resting, onFrame: advancePrompt)
                 .accessibilityHidden(true)
-            VStack(spacing: 8) {
-                if let titleKey {
-                    Text(titleKey)
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                }
-                Text(messageKey)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .frame(maxWidth: titleKey == nil ? .infinity : 320)
-            }
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 24)
-            .accessibilityElement(children: .combine)
-            .allowsHitTesting(false)
+            RepoDetailPrompt(
+                titleKey: titleKey, messageKey: messageKey,
+                typewriter: staticPrompt ? .finished(cursor: false) : typewriter,
+                glyphCount: $glyphCount
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { SidebarWindowVisibilityProbe(isVisible: $windowVisible) }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .onChange(of: suppressMotion, initial: true) { _, disabled in
+            if disabled { typewriter = .finished(cursor: false) }
+        }
+        .onChange(of: active) { _, active in
+            // 初次挂窗前的 inactive 不算播放过，实际离场时才结束未打完的文案。
+            if !active { typewriter = .finished(cursor: false) }
+            resting = false
+        }
+    }
+
+    /// 鱼群时间只在播放时推进。已经显示过全文的提示在唤醒或调整窗口时不会重新打字。
+    private func advancePrompt(at elapsed: TimeInterval) {
+        guard glyphCount > 0 else { return }
+        let next = RepoDetailTypewriter.frame(at: elapsed, glyphCount: glyphCount)
+        guard next != typewriter, !typewriter.isFinished || next.isFinished else { return }
+        typewriter = next
     }
 }
 
-/// 只在当前窗口可见且活跃时播放。静态帧保留在原位，避免窗口切换时整片画布跳回开头。
-private struct RepoFishBackground: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appearsActive) private var appearsActive
-    @Environment(\.scenePhase) private var scenePhase
+/// 时间线先为说明占好位置，标题完成后仅改变说明透明度。
+private struct RepoDetailPrompt: View {
+    let titleKey: LocalizedStringKey?
+    let messageKey: LocalizedStringKey
+    let typewriter: RepoDetailTypewriter
+    @Binding var glyphCount: Int
+    @Environment(\.starcatInterfaceScale) private var scale
     @Environment(\.starcatReduceMotion) private var reduceMotion
-    @Environment(\.starcatContinuousAnimationsPaused) private var paused
-    @State private var windowVisible = false
-    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(titleKey ?? messageKey)
+                .font(scale.font(.bodyEmphasis))
+                .foregroundStyle(titleKey == nil ? Color.secondary : Color.primary)
+                .textRenderer(typewriter)
+                .allowsHitTesting(false)
+                .onPreferenceChange(Text.LayoutKey.self) { layouts in
+                    // 取本地化和换行后的真实字形数量，避免用英文 key 的长度计算结束时间。
+                    guard let layout = layouts.first?.layout else { return }
+                    let count = layout.reduce(0) { count, line in
+                        count + line.reduce(0) { $0 + $1.count }
+                    }
+                    if glyphCount != count { glyphCount = count }
+                }
+            if titleKey != nil {
+                Text(messageKey)
+                    .font(scale.font(.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .allowsHitTesting(false)
+                    .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+                        if typewriter.isFinished, layouts.first?.layout.isTruncated == true {
+                            Color.clear.contentShape(Rectangle()).help(Text(messageKey))
+                        }
+                    }
+                    .frame(maxWidth: scale.scaled(400))
+                    .opacity(typewriter.isFinished ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: typewriter.isFinished)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 24)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 保留原生 Text 的完整布局与朗读内容，只绘制已输入的部分。光标不占字宽，也不参与换行。
+enum RepoDetailTypewriter: TextRenderer, Equatable {
+    case typing(Int)
+    case finished(cursor: Bool)
+
+    var isFinished: Bool {
+        if case .finished = self { return true }
+        return false
+    }
+
+    /// 打完后从亮光标开始，每半秒切换一次，使用同一时间基准避免累计误差。
+    static func frame(at elapsed: TimeInterval, glyphCount: Int) -> Self {
+        let duration = Double(glyphCount) * 0.08
+        if elapsed < duration { return .typing(Int(elapsed / 0.08)) }
+        return .finished(cursor: Int((elapsed - duration) / 0.5).isMultiple(of: 2))
+    }
+
+    var displayPadding: EdgeInsets { EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 5) }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        guard var bounds = layout.first?.typographicBounds.rect else { return }
+        var edge = bounds.minX
+        switch self {
+        case .typing(var remaining):
+            for line in layout {
+                for run in line where remaining > 0 {
+                    let visible = run.prefix(remaining)
+                    context.draw(visible)
+                    remaining -= visible.count
+                    bounds = visible.typographicBounds.rect
+                    edge = bounds.maxX
+                }
+            }
+        case .finished(let cursor):
+            for line in layout { context.draw(line) }
+            guard cursor, let last = layout.last else { return }
+            bounds = last.typographicBounds.rect
+            edge = bounds.maxX
+        }
+        let caret = CGRect(x: edge + 1, y: bounds.minY + 1, width: 1.5, height: bounds.height - 2)
+        context.fill(Path(caret), with: .color(.secondary))
+    }
+}
+
+/// 每帧的场景变化留在画布内部，静态帧保留在原位，避免窗口切换时鱼群跳回开头。
+private struct RepoFishBackground: View {
+    let active: Bool
+    @Binding var resting: Bool
+    let onFrame: (TimeInterval) -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var artwork: RepoFishArtwork?
     @State private var scene = RepoFishScene()
-    @State private var resting = false
     @State private var pointer: CGPoint?
     @State private var lastInteraction = CACurrentMediaTime()
-
-    private var active: Bool {
-        windowVisible && appearsActive && scenePhase == .active && !reduceMotion && !paused && !lowPower
-    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -91,25 +194,19 @@ private struct RepoFishBackground: View {
                 lastInteraction = CACurrentMediaTime()
                 await RepoFishScene.play(lastInteraction: { lastInteraction }) { step in
                     scene.advance(by: step, size: size, pointer: pointer)
+                    onFrame(scene.elapsed)
                 }
                 // 只有自然空闲才进入休眠，取消的旧任务不能暂停刚恢复的画布。
                 if !Task.isCancelled { resting = true }
             }
         }
         .clipped()
-        .background { SidebarWindowVisibilityProbe(isVisible: $windowVisible) }
         .task(id: colorScheme) {
             let prepared = await RepoFishArtwork.load(dark: colorScheme == .dark)
             guard !Task.isCancelled else { return }
             artwork = prepared
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
-            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
-        .onChange(of: active) { _, _ in
-            pointer = nil
-            resting = false
-        }
+        .onChange(of: active) { _, _ in pointer = nil }
     }
 }
 

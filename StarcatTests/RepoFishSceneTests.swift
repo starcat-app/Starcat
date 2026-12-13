@@ -13,6 +13,43 @@ import Testing
 @Suite("详情未选中时的字符鱼群", .serialized)
 @MainActor
 struct RepoFishSceneTests {
+    @Test("每 80 毫秒显示一个字形，全文出现半秒后光标第一次熄灭")
+    func typingCadence() {
+        #expect(RepoDetailTypewriter.frame(at: 0, glyphCount: 13) == .typing(0))
+        #expect(RepoDetailTypewriter.frame(at: 0.08, glyphCount: 13) == .typing(1))
+        #expect(RepoDetailTypewriter.frame(at: 1.03, glyphCount: 13) == .typing(12))
+        #expect(RepoDetailTypewriter.frame(at: 1.04, glyphCount: 13) == .finished(cursor: true))
+        #expect(RepoDetailTypewriter.frame(at: 1.54, glyphCount: 13) == .finished(cursor: false))
+        #expect(RepoDetailTypewriter.frame(at: 2.04, glyphCount: 13) == .finished(cursor: true))
+    }
+
+    @Test("打字、换行和光标闪烁均不改变全文占位")
+    func typingLayout() throws {
+        func render(_ frame: RepoDetailTypewriter) throws -> CGImage {
+            let content = Text(verbatim: "选择一个 Gist\nSelect a Gist")
+                .font(InterfaceScale.large.font(.bodyEmphasis))
+                .multilineTextAlignment(.center)
+                .textRenderer(frame)
+                .padding(6)
+            return try #require(ImageRenderer(content: content).cgImage)
+        }
+
+        let start = try render(.typing(0))
+        let partial = try render(.typing(3))
+        let visible = try render(.finished(cursor: true))
+        let hidden = try render(.finished(cursor: false))
+        for image in [start, partial, visible] {
+            #expect(image.width == hidden.width)
+            #expect(image.height == hidden.height)
+        }
+        let startPixels = try #require(start.dataProvider?.data) as Data
+        let partialPixels = try #require(partial.dataProvider?.data) as Data
+        let visiblePixels = try #require(visible.dataProvider?.data) as Data
+        let hiddenPixels = try #require(hidden.dataProvider?.data) as Data
+        #expect(startPixels != partialPixels)
+        #expect(visiblePixels != hiddenPixels)
+    }
+
     @Test("入场限帧，空闲十秒降频，三十秒停止请求下一帧")
     func idleCadence() {
         #expect(RepoFishScene.frameInterval(idle: 0) == 1.0 / 60)
