@@ -6252,7 +6252,7 @@
                           "fill": {
                             "type": "image",
                             "enabled": true,
-                            "url": "../../../../../Starcat/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
+                            "url": "../../../../Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
                             "mode": "contain"
                           },
                           "width": 46,
@@ -6447,7 +6447,7 @@
                             {
                               "type": "image",
                               "enabled": true,
-                              "url": "../../../../../Starcat/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
+                              "url": "../../../../Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
                               "mode": "contain",
                               "blendMode": "luminosity"
                             }
@@ -11666,7 +11666,7 @@
                           "fill": {
                             "type": "image",
                             "enabled": true,
-                            "url": "../../../../../Starcat/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
+                            "url": "../../../../Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
                             "mode": "contain"
                           },
                           "width": 46,
@@ -11861,7 +11861,7 @@
                             {
                               "type": "image",
                               "enabled": true,
-                              "url": "../../../../../Starcat/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
+                              "url": "../../../../Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128.png",
                               "mode": "contain",
                               "blendMode": "luminosity"
                             }
