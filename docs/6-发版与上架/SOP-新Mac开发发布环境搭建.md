@@ -319,8 +319,8 @@ security find-identity -v -p codesigning
 
 | Scheme | Debug Bundle ID | Portal 中的 profile 名称 | 仓库本地文件名 |
 |---|---|---|---|
-| `Starcat` | `com.starcat.app.store.debug` | `Starcat App Store Debug m4` | `Starcat-Store-Debug.provisionprofile` |
-| `StarcatDirect` | `com.starcat.app.direct.debug` | `Starcat Direct Debug m4` | `Starcat-Direct-Debug.provisionprofile` |
+| `Starcat` | `com.starcat.app.store.debug` | `Starcat App Store Debug m4` | `app_store_cloudkit_debug.provisionprofile` |
+| `StarcatDirect` | `com.starcat.app.direct.debug` | `Starcat Direct Debug m4` | `direct_cloudkit_debug.provisionprofile` |
 
 1. **确认设备和证书。** 在新 Mac 的「系统信息 → 硬件」中查看 **Provisioning UDID**（不是 Hardware UUID），与 Team 的 Devices 登记核对。当前两份文件覆盖 `dong4js.mbp`、`m4`、`studio`。换到未覆盖的 Mac 时，由团队管理员登记设备，在**两份** profile 中追加它并保留原有设备。按 §7.2–7.3 准备 profile 选中的 `Apple Development` 证书及其私钥；若新 Mac 改用另一张开发证书，两份 profile 也要包含它。
 2. **下载并留存。** 如果设备或证书有变，先在 Portal 重新生成两份 profile，再下载；过期文件也要更新。重新生成 Direct 描述文件时沿用表中的 profile 名称，供 Debug 配置匹配。在仓库根目录创建 `secrets/provisioning/`，按表中本地文件名保存两份下载文件。该目录已被 Git 忽略，重新 clone 不会带回这些文件。不要将它们加入 Git 或 App 的 Resources。
@@ -330,7 +330,7 @@ security find-identity -v -p codesigning
 
 ```bash
 udid=$(system_profiler SPHardwareDataType -json | jq -er '.SPHardwareDataType[0].provisioning_UDID')
-for file in secrets/provisioning/Starcat-{Store,Direct}-Debug.provisionprofile; do
+for file in secrets/provisioning/{app_store,direct}_cloudkit_debug.provisionprofile; do
   if [ -n "$udid" ] && security cms -D -i "$file" \
       | plutil -extract ProvisionedDevices xml1 -o - - \
       | grep -Fiq "<string>$udid</string>"; then
