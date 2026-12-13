@@ -6,7 +6,7 @@ import Testing
 
 @MainActor @Suite("标签图谱跨进程读取")
 struct TagGraphTransportTests {
-    nonisolated static let binary = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    nonisolated static let binary = TestPaths.repositoryRoot
         .appendingPathComponent("build/tag-graph-cli-fixture")
 
     /// scripts/tests/test-tag-graph-cli.sh 预编译 Go 入口，普通 Swift 单测不要求安装配套 CLI 工具链。

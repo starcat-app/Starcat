@@ -316,10 +316,7 @@ struct WidgetSnapshotStoreTests {
 
     /// 从源码位置定位配置文件，避免测试进程工作目录随 Xcode / CLI 入口变化。
     private func repositoryPlist(_ path: String) throws -> [String: Any] {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appendingPathComponent(path))
+        let data = try Data(contentsOf: TestPaths.repositoryRoot.appendingPathComponent(path))
         return try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
     }
 

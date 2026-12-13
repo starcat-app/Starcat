@@ -251,7 +251,7 @@ manualPage += 1
 - `Starcat/Features/Home/RepoListView.swift`
 - `Starcat/Features/Activity/ActivityView.swift`
 - `Starcat/Features/Explore/ExploreView.swift`
-- `StarcatTests/ListPaginationPolicyTests.swift`
+- `StarcatTests/Shared/Components/ListPaginationPolicyTests.swift`
 
 ## 提交前自检
 

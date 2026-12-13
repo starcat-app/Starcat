@@ -164,6 +164,14 @@ make run-direct
 
 **当前最低要求**：跑测前 **关闭 Xcode IDE**（Cmd+Q），否则 `xcodebuild test` 与 IDE 抢占同一 `testmanagerd` 实例，可能挂起。
 
+### 测试代码存放规则
+
+- 保留单一 `StarcatTests` Target。新增 Swift 文件放入对应子目录，根目录不平铺。按被测对象在 `Starcat/` 下的归属选择 `App/`、`Core/`、`Features/` 或 `Shared/`，同一模块文件较多时再按职责细分。
+- 例如 `Starcat/Core/Sync/TagRepository.swift` 对应 `StarcatTests/Core/Sync/TagRepositoryTests.swift`，`HomeViewModel` 的分页和筛选测试都放在 `StarcatTests/Features/Home/`。
+- 跨模块端到端、真实服务和跨进程测试放在 `Integration/`。跨套件共用的辅助代码放在 `Support/`，其中 Mock 和 Stub 分别放在 `Support/Mocks/` 和 `Support/Stubs/`。单个套件私用的辅助类型就近保留。
+- 静态样例放在 `Fixtures/`。读取源码树中的样例或仓库文件时，使用 `Support/TestPaths.swift` 的 `TestPaths.fixtures` 或 `TestPaths.repositoryRoot`，避免根据测试文件所在层级回退目录。随测试包分发的资源仍通过 `Bundle` 读取。
+- 新增、移动或删除测试文件后重新生成工程。`make test` 会执行 `xcodegen generate`，`-only-testing:StarcatTests/<Suite>` 中不包含目录名。
+
 ### A. 命令行（CI 友好，推荐 AI Agent 用）
 
 ```bash
@@ -423,7 +431,7 @@ key 等技术字面量保持原文，不强行翻译。
   `BRANCH.md`](BRANCH.md)
 - 代码必须添加必要注释，解释"为什么这样做"
 - **较复杂的代码（actor / Concurrency / WKWebView delegate / URLProtocol / FTS5 / 三阶段 SWR 这类）必须写详细的"为什么 + 关键约束 + 已踩过的坑"级注释**。参考样板：
-  `Starcat/Features/Home/ReadmeViewModel.swift` / `Starcat/Shared/Components/ReadmeWebView.swift` / `StarcatTests/URLProtocolStub.swift`
+  `Starcat/Features/Home/ReadmeViewModel.swift` / `Starcat/Shared/Components/ReadmeWebView.swift` / `StarcatTests/Support/Stubs/URLProtocolStub.swift`
 - **dong4j 是 Swift 初学者**：写新代码或解释已有代码时，遇到关键 Swift / SwiftUI / Concurrency / WebKit / GRDB 概念应主动提示去查 `docs/7-工具与脚本/Swift-学习索引.md`
   对应条目（仅给关键词 + 项目内代码位置 + 官方搜索词，不展开教学）
 - 遵循现有代码风格

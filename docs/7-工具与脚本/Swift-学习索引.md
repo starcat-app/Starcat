@@ -272,7 +272,7 @@
 
 | 关键词 | 用法点 | 搜索词 |
 |---|---|---|
-| `import Testing` | 所有 `StarcatTests/*Tests.swift` | "Swift Testing framework Xcode 16" |
+| `import Testing` | 所有 `StarcatTests/**/*Tests.swift` | "Swift Testing framework Xcode 16" |
 | `@Suite("名称")` | `@Suite("GitHubAPIClient 网络路径分支", .serialized)` | "Swift Testing Suite trait" |
 | `@Test("描述")` | 每个测试用例 | "Swift Testing Test macro" |
 | `#expect(condition)` | 主断言 | "Swift Testing expect macro" |
@@ -332,7 +332,7 @@
 | `AppDependencies` | `App/AppDependencies.swift` | 依赖容器，组装所有 service / repository |
 | `DatabaseManaging` | `Core/Database/DatabaseManager.swift` | GRDB writer 抽象协议，便于内存测试 |
 | `RepoRepositoryProtocol` / `GitHubAPIClientProtocol` | D-01 / D-02 引入 | 业务抽象层，单测用 Mock 替换 |
-| `URLProtocolStub` / `MockGitHubAPIClient` | `StarcatTests/` | D-14 测试基础设施 |
+| `URLProtocolStub` / `MockGitHubAPIClient` | `StarcatTests/Support/Stubs/` / `StarcatTests/Support/Mocks/` | D-14 测试基础设施 |
 | `DebugFlags` | `Shared/Utilities/DebugFlags.swift` | 所有 debug-only 开关的中央枚举；`#if DEBUG` + UserDefaults 双保险（Release 包硬关）。新增调试能力一律加在这里，不允许散落 |
 | `LayoutDebugOverlay` | `Shared/Components/LayoutDebugOverlay.swift` | 第一个调试视图：`NSViewRepresentable` 读 `NSWindow.contentView.bounds` + 右上角 `regularMaterial` 胶囊显示 `W × H`，受 `DebugFlags.layoutOverlay` 控制 |
 

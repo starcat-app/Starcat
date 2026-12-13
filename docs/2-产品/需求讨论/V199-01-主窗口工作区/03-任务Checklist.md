@@ -11,7 +11,7 @@
 
 ## 验证与边界
 
-- 专项末轮：`make test` 定向 **411 项／15 套通过**。涵盖[栏宽恢复](../../../../StarcatTests/WorkspaceColumnWidthPersistenceTests.swift)、[Skill 原生分栏](../../../../StarcatTests/SkillWorkspaceColumnLayoutTests.swift)、[整窗几何](../../../../StarcatTests/FollowGraphTests.swift)、RAG/Agent 会话、渠道、公共能力及仓库深链；未读取真实用户草稿作测量。
+- 专项末轮：`make test` 定向 **411 项／15 套通过**。涵盖[栏宽恢复](../../../../StarcatTests/Shared/Components/WorkspaceColumnWidthPersistenceTests.swift)、[Skill 原生分栏](../../../../StarcatTests/Features/Skills/SkillWorkspaceColumnLayoutTests.swift)、[整窗几何](../../../../StarcatTests/Features/FollowGraph/FollowGraphTests.swift)、RAG/Agent 会话、渠道、公共能力及仓库深链；未读取真实用户草稿作测量。
 - 合并后：`feature/1.9.9@6d291154` 用自身工作树复验 **132 项／8 套通过**，覆盖原生三栏基准与滚动位置、首开和已保存栏宽、分页、命令和深链；依赖锁校验通过（32 pins）。
 - 构建：此前 App Store 的 `make build-appstore` 通过；本轮 `make build-direct` 通过，均为 build-only。人工验收由 dong4j 执行，不等同于逐项记录了全部语言、读屏或现场时序样本；未录屏、未做 Instruments 或 p50/p95 实机采样。
 - V199-02 商店联调属于该专项，不计入 V199-01 已测范围。原 A1–A8 的场景与依赖见[需求文档](01-需求文档.md)、[实现方案](02-实现方案.md)及 `03e294a9` 时的执行清单；渠道发布归属见[版本计划](../../../4-工程进度/版本迭代/1.9.9-迭代计划.md)。

@@ -11,7 +11,7 @@ import Testing
     /// 走实际的设置校验与 Discovery HTTP 客户端，防止模拟响应通过测试却无法在 App 保存。
     @MainActor @Test("X 本机验收服务可测试并保存，目录中的每个仓库可读取原帖")
     func localFixtureSupportsSettingsAndSources() async throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let root = TestPaths.repositoryRoot
         let key = UUID().uuidString
         let server = Process()
         let output = Pipe()
@@ -276,7 +276,7 @@ struct XProjectsFixtures: Sendable {
     let sources: XProjectsSourcesPayload
 
     init() throws {
-        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let directory = TestPaths.repositoryRoot
             .appendingPathComponent("docs/2-产品/需求讨论/X探索入口/fixtures")
         let decoder = JSONDecoder()
         catalog = try decoder.decode(StarcatEnvelope<XProjectsCatalog>.self,

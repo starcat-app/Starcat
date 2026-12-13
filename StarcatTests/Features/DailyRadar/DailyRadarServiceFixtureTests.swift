@@ -62,9 +62,7 @@ struct DailyRadarServiceFixtureTests {
 
     /// 直接读取服务产物，禁止在测试中先使用 Swift DTO 重新编码来掩盖字段漂移。
     private func decode<Value: Decodable & Sendable>(_ type: Value.Type, fixture: String) throws -> Value {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/DailyRadar/\(fixture).json")
+        let url = TestPaths.fixtures.appendingPathComponent("DailyRadar/\(fixture).json")
         let envelope = try JSONDecoder().decode(StarcatEnvelope<Value>.self, from: Data(contentsOf: url))
         #expect(envelope.schemaVersion == 1)
         return envelope.data

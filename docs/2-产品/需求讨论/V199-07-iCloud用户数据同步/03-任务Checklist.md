@@ -56,9 +56,9 @@
 
 07-D 已按确认范围实现同 GitHub 下的本机组合切换：一个事务归档旧整理资料并恢复目标资料，活动 RAG 视图隔离笔记及含私有标签的 Metadata 投影；人工编辑、排除、墓碑和旧分片 ID 保留，不改 Stars、Lists、原会话或公用缓存。合成 A→B→A 复验中，同仓库在 B 入库后，FTS、外部 ID 本机回读与生产重建输入均看不到 A 的值；回 A 后原笔记、人工改写／排除、原会话引用均在。`Test run with 372 tests in 13 suites passed`。Store → Direct 导入在暂存副本重置两项同意与游标，合成导入核对源库不改、目标保留业务数据及本机绑定；含该用例的复验 `Test run with 387 tests in 14 suites passed`，32 项受控锁核对通过。本机数据路径已验证；尚未连接系统账号观察、旧云在途任务屏障、传输或入站校验，真实切号及阶段 3–5 未验收。既有 CLI／MCP 本地操作保持原状；新云状态和重试在有真实共享执行器后接入，首次同意和冲突选择仍只在 App 内执行。
 
-- [ ] 在未开启同步的测试库追加下一正式 `registerVN`。用新库、稳定 v24、已分发 v28、v29 正式及 1.9.8 开发账本夹具逐一迁移并重开，核对原 ID、正文（含主动清空）、阅读状态、入／移出、标签关系、Release 设置、搜索历史与保存搜索；检查外键、迁移记录及零云请求。仅用测试副本或合成数据。[已有关联测试](../../../../StarcatTests/DatabaseMigrationsV1Tests.swift)
-- [ ] 用 StoreKit 与 Direct License 各自独立测试，有效、失效、恢复、未知及仅另一渠道有效时均核实。两类账号分别做 A→B→A，覆盖匿名、在途回执、已经绑定且仍有待传的旧库，以及 App Store 数据首次导入 Direct 的开关重置。[账号测试](../../../../StarcatTests/SwitchUserDatabaseTests.swift) · [现有渠道装配](../../../../Starcat/App/AppDependencies.swift)
-- [ ] 对七个白名单条目逐项检查实际序列化字段，并对白名单以外的数据放入唯一测试值。检查两端收发及脱敏诊断；关闭 iCloud 同步时两区均停止收发，私有项目与凭据等无云字段。[隐私回归](../../../../StarcatTests/ProjectPrivacyPolicyTests.swift)
+- [ ] 在未开启同步的测试库追加下一正式 `registerVN`。用新库、稳定 v24、已分发 v28、v29 正式及 1.9.8 开发账本夹具逐一迁移并重开，核对原 ID、正文（含主动清空）、阅读状态、入／移出、标签关系、Release 设置、搜索历史与保存搜索；检查外键、迁移记录及零云请求。仅用测试副本或合成数据。[已有关联测试](../../../../StarcatTests/Core/Database/DatabaseMigrationsV1Tests.swift)
+- [ ] 用 StoreKit 与 Direct License 各自独立测试，有效、失效、恢复、未知及仅另一渠道有效时均核实。两类账号分别做 A→B→A，覆盖匿名、在途回执、已经绑定且仍有待传的旧库，以及 App Store 数据首次导入 Direct 的开关重置。[账号测试](../../../../StarcatTests/Core/Database/SwitchUserDatabaseTests.swift) · [现有渠道装配](../../../../Starcat/App/AppDependencies.swift)
+- [ ] 对七个白名单条目逐项检查实际序列化字段，并对白名单以外的数据放入唯一测试值。检查两端收发及脱敏诊断；关闭 iCloud 同步时两区均停止收发，私有项目与凭据等无云字段。[隐私回归](../../../../StarcatTests/Core/Privacy/ProjectPrivacyPolicyTests.swift)
 
 ### 3　增量、冲突与数据保护
 

@@ -3,8 +3,8 @@
 > 2026-11-28。画像与数据账本已在 `dev`。年报的六个实施项已接入专项工作区。A07 保留人工验收与 PR 交接。[版本规划 §12.5](../v2.0.0-版本规划.md#annual-report-presentation-sharing) · [年报落地实现方案](01-落地实现方案.md) · [专项固定样例](../个人知识画像与年报数据专项/04-统计口径与年报验收样例.md)
 
 - [x] **A00 核对交接与实现基线。** 已核对 `dev@b5c94c62` 的 `annual`、原型 `1bf93729` 的七章及演示取数，并通过公开账号的两次自然年查询检查日期边界。[#210 交接](https://github.com/starcat-app/Starcat/issues/210#issuecomment-7209816273)
-- [x] **A01 接入自然年 GitHub 贡献。** 年度请求按秒传入双含的 `from/to`，核对授权账号，保存请求与返回区间、原始日格、五类汇总与受限计数。既有侧栏继续使用滚动窗口。网络回放覆盖零值、跨年日格、越界响应、权限和限流。[GitHubAPIClientTests](../../../../StarcatTests/GitHubAPIClientTests.swift)
-- [x] **A02 生成并保存个人年度快照。** 单一年度事实供分期主题与同仓行动轨迹使用。磁盘测试覆盖首次断网、后续补齐、切号、重开、标签变更、并发重生成与失败保留上次完整报告。上海和 UTC 固定样例与共享查询一致。[AnnualReportTests](../../../../StarcatTests/AnnualReportTests.swift)
+- [x] **A01 接入自然年 GitHub 贡献。** 年度请求按秒传入双含的 `from/to`，核对授权账号，保存请求与返回区间、原始日格、五类汇总与受限计数。既有侧栏继续使用滚动窗口。网络回放覆盖零值、跨年日格、越界响应、权限和限流。[GitHubAPIClientTests](../../../../StarcatTests/Core/Network/GitHubAPI/GitHubAPIClientTests.swift)
+- [x] **A02 生成并保存个人年度快照。** 单一年度事实供分期主题与同仓行动轨迹使用。磁盘测试覆盖首次断网、后续补齐、切号、重开、标签变更、并发重生成与失败保留上次完整报告。上海和 UTC 固定样例与共享查询一致。[AnnualReportTests](../../../../StarcatTests/Core/Insights/AnnualReportTests.swift)
 - [x] **A03 接入「洞察 → 年度报告」七章。** 实际菜单接入双栏阅读器，WebKit 从 App 包加载 HTML、样式及脚本，Swift 注入冻结事实。测试用隔离账号打开七章并触发仓库证据、解读和分享入口。[阅读器](../../../../Starcat/Features/Insights/AnnualReportWorkspace.swift)
 - [x] **A04 接入主动 AI 解读。** 第六章首先展示离线事实摘要。用户确认后调用已有摘要模型与权益链路，校验引用和数值，按快照及语言保存解读。[数据与校验](../../../../Starcat/Core/Insights/AnnualReportPublication.swift)
 - [x] **A05 导出及系统分享。** 原生公开预览直接显示导出的 1080×1350 PNG，指标选择也用于 JSON 和系统分享。测试核对尺寸、元数据、隐藏字段及实际公开 JSON 产物。保存对话框和外部分享目的地在 A07 走查。[封面与分享](../../../../Starcat/Features/Insights/AnnualReportShareSheet.swift)

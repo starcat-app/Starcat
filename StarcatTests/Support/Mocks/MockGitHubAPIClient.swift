@@ -42,7 +42,7 @@ import os.lock
 /// 用 `withTaskGroup` 并发拉 security advisory（`securityScanConcurrency = 6`），多
 /// 个子任务并发调 `apiClient.securityAdvisories(...)` 时，没锁的 Swift `Array` 并发
 /// `append` 会丢条目（debug 跑出过：两次调用只记 1 条），具体见
-/// `StarcatTests/ActivityViewModelTests.swift::security404Skipped` 的失败 log。
+/// `StarcatTests/Features/Activity/ActivityViewModelTests.swift::security404Skipped` 的失败 log。
 ///
 /// 公开 API 暴露计算 property 快照，调用方零改动（`mock.securityAdvisoriesCalls.count`
 /// 继续用）。私有 storage 用 `_xxxCalls` 前缀 + `OSAllocatedUnfairLock<[...]>` 锁。

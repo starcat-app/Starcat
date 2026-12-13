@@ -196,11 +196,11 @@ Mubelotix/simrepo
 
 | 入口 | 覆盖范围 |
 |---|---|
-| [RecommendationCacheTests.swift](../../../../StarcatTests/RecommendationCacheTests.swift) | 推荐磁盘缓存 |
-| [RecommendAPITests.swift](../../../../StarcatTests/RecommendAPITests.swift) | v1/v2 路由选择与 ServingBundle 响应契约 |
-| [StarHistoryAPITests.swift](../../../../StarcatTests/StarHistoryAPITests.swift) | History API 契约 |
-| [RepoStarHistoryRepositoryTests.swift](../../../../StarcatTests/RepoStarHistoryRepositoryTests.swift) | local-first 合并和快照存储 |
-| [StarHistoryViewModelTests.swift](../../../../StarcatTests/StarHistoryViewModelTests.swift) | 范围、轮询、取消和派生状态 |
+| [RecommendationCacheTests.swift](../../../../StarcatTests/Features/Recommendations/RecommendationCacheTests.swift) | 推荐磁盘缓存 |
+| [RecommendAPITests.swift](../../../../StarcatTests/Core/Network/RecommendAPITests.swift) | v1/v2 路由选择与 ServingBundle 响应契约 |
+| [StarHistoryAPITests.swift](../../../../StarcatTests/Core/Network/StarHistoryAPITests.swift) | History API 契约 |
+| [RepoStarHistoryRepositoryTests.swift](../../../../StarcatTests/Core/Insights/RepoStarHistoryRepositoryTests.swift) | local-first 合并和快照存储 |
+| [StarHistoryViewModelTests.swift](../../../../StarcatTests/Features/Insights/StarHistoryViewModelTests.swift) | 范围、轮询、取消和派生状态 |
 
 ## 8. 按开发任务阅读
 
