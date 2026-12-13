@@ -58,13 +58,17 @@ struct GitHubNotificationDetailView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack(alignment: .topLeading) {
             if let item = selectedItem, item.kind == .notification {
                 populatedDetail(item)
+                    .detailContentTransition()
             } else {
                 emptyState
+                    .detailContentTransition()
             }
         }
+        // 仅进出空态时交接整栏，切帖仍由会话正文负责过渡，保留评论编辑器。
+        .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.24), value: selectedItem?.kind == .notification)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(item: translationPaywallBinding) { context in
             ProPaywallSheet.hosted(context: context, dependencies: dependencies)
@@ -72,8 +76,11 @@ struct GitHubNotificationDetailView: View {
     }
 
     private var emptyState: some View {
-        GitHubNotificationNoSelectionPlaceholder()
-            .background(.background)
+        RepoDetailNoSelectionPlaceholder(
+            titleKey: "activity.notification.detail.empty.title",
+            messageKey: "activity.notification.detail.empty.subtitle"
+        )
+        .background(.background)
     }
 
     @ViewBuilder

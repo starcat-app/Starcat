@@ -334,21 +334,28 @@ struct GistDetailView: View {
         let key = model.detailKey
         let incoming = currentPresentation
         let isChangingAccount = model.service.isChangingAccount
+        let hasSelection = key.id != nil && !isChangingAccount
         let hero = model.heroDocument
         let heroFileName = model.selectedFileName ?? hero?.fileNames.first ?? ""
         let heroAccent = model.heroAccent ?? .clear
-        VStack(spacing: 0) {
-            if let hero {
-                header(hero, fileName: heroFileName, accent: heroAccent, isStarred: model.isStarred)
-                Divider()
-            }
-            if key.id == nil || isChangingAccount {
-                ContentUnavailableView("gist.detail.select", systemImage: "doc.text")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack(alignment: .topLeading) {
+            if hasSelection {
+                VStack(spacing: 0) {
+                    if let hero {
+                        header(hero, fileName: heroFileName, accent: heroAccent, isStarred: model.isStarred)
+                        Divider()
+                    }
+                    detailBody(key)
+                }
+                .detailContentTransition()
             } else {
-                detailBody(key)
+                RepoDetailNoSelectionPlaceholder(messageKey: "gist.detail.select")
+                    .transformEnvironment(\.starcatContinuousAnimationsPaused) { $0 = $0 || isChangingAccount }
+                    .detailContentTransition()
             }
         }
+        // 切号时立即撤下旧账号内容。切换选中的 Gist 或文件仍由正文快照交接。
+        .animation(isChangingAccount ? nil : .easeOut(duration: reduceMotion ? 0.12 : 0.24), value: hasSelection)
         .clipped()
         // 渐变与 Hero 共用选中行的数据，绘制在裁剪层外才能延伸到透明工具栏。
         .background(alignment: .top) {

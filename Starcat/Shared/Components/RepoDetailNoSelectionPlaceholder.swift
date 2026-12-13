@@ -4,112 +4,131 @@
 //
 //  详情区未选中条目时的共享占位视图。
 //
-//  适用范围：Manage / Trending / Activity / Weekly 的右侧详情列。这个组件只表达
-//  “当前没有选中可展示的 repo 或项目”，不承载列表空态、错误态或 Smart Collections
-//  集合浏览态。Smart Collections 的 selectedRepoID == nil 是产品入口，不应复用这里。
+//  仓库、时间线和 Gist 等详情列共用鱼群，各入口保留自己的选择提示。
+//  列表空态、错误态和 Smart Collections 集合浏览态仍由各自页面处理。
 //
 
 import SwiftUI
 
-/// 详情列未选中内容时的轻量示意图 + 单行提示。
-///
-/// 设计约束：
-/// - 使用已确认的 3D 透明插画，让空白区域自然透出当前明暗主题背景；
-/// - 保持素材原始宽高比，并沿用详情列的响应式尺寸与图文间距；
-/// - 默认只显示一行提示文字，避免空态在工具型主界面里过度解释。
+/// 提示始终由原生文字承担；装饰层的帧更新不参与文案布局、焦点或详情切换。
 struct RepoDetailNoSelectionPlaceholder: View {
-
-    private static let illustrationBaseSize = CGSize(width: 360, height: 240)
-    private static let illustrationAspectRatio = illustrationBaseSize.width / illustrationBaseSize.height
-    private static let horizontalPadding: CGFloat = 48
-    private static let verticalPadding: CGFloat = 64
-    private static let captionReservedHeight: CGFloat = 34
-    private static let minimumMessageSpacing: CGFloat = 36
-    private static let maximumMessageSpacing: CGFloat = 68
-    private static let compactMaximumWidth: CGFloat = 520
-    private static let expandedMaximumWidth: CGFloat = 760
-    private static let widthFillRatio: CGFloat = 0.48
-
-    private struct LayoutMetrics {
-        let illustrationSize: CGSize
-        let messageSpacing: CGFloat
-    }
-
+    private let titleKey: LocalizedStringKey?
     private let messageKey: LocalizedStringKey
 
-    init(messageKey: LocalizedStringKey = "empty.selectFromList") {
+    init(titleKey: LocalizedStringKey? = nil, messageKey: LocalizedStringKey = "empty.selectFromList") {
+        self.titleKey = titleKey
         self.messageKey = messageKey
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let metrics = layoutMetrics(in: proxy.size)
-
-            VStack(spacing: 0) {
-                // 文案已表达选择动作，插画不重复进入 VoiceOver 的阅读顺序。
-                Image(decorative: "RepoDetailNoSelectionArtwork")
-                    .resizable()
-                    .renderingMode(.original)
-                    .scaledToFit()
-                    .frame(width: metrics.illustrationSize.width, height: metrics.illustrationSize.height)
-
-                Spacer(minLength: 0)
-                    .frame(height: metrics.messageSpacing)
-
+        ZStack {
+            RepoFishBackground()
+                .accessibilityHidden(true)
+            VStack(spacing: 8) {
+                if let titleKey {
+                    Text(titleKey)
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                }
                 Text(messageKey)
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
                     .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: Self.captionReservedHeight, alignment: .top)
+                    .frame(maxWidth: titleKey == nil ? .infinity : 320)
             }
-            .padding(.horizontal, Self.horizontalPadding)
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 24)
+            .accessibilityElement(children: .combine)
+            .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    private func layoutMetrics(in containerSize: CGSize) -> LayoutMetrics {
-        // 透明 PNG 已包含素材留白，不再为旧 SwiftUI 示意图的外溢阴影预留高度。
-        // 先按宽度估算图文间距，再用可用高度限制插画；矮窗口优先缩图，
-        // 避免说明文字被挤出详情列。宽高比与 1536x1024 的原图保持一致。
-        let availableWidth = max(160, containerSize.width - Self.horizontalPadding * 2)
-        let responsiveMaximumWidth = responsiveMaximumWidth(for: availableWidth)
-        let tentativeWidth = min(responsiveMaximumWidth, availableWidth)
-        let tentativeScale = tentativeWidth / Self.illustrationBaseSize.width
-        let reservedMessageSpacing = messageSpacing(for: tentativeScale)
+/// 只在当前窗口可见且活跃时播放。静态帧保留在原位，避免窗口切换时整片画布跳回开头。
+private struct RepoFishBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.starcatReduceMotion) private var reduceMotion
+    @Environment(\.starcatContinuousAnimationsPaused) private var paused
+    @State private var windowVisible = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var artwork: RepoFishArtwork?
+    @State private var scene = RepoFishScene()
+    @State private var resting = false
+    @State private var pointer: CGPoint?
+    @State private var lastInteraction = CACurrentMediaTime()
 
-        let availableHeight = max(
-            120,
-            containerSize.height
-                - Self.verticalPadding * 2
-                - Self.captionReservedHeight
-                - reservedMessageSpacing
-        )
-        let heightLimitedWidth = availableHeight * Self.illustrationAspectRatio
-        let maximumWidth = max(160, min(responsiveMaximumWidth, availableWidth, heightLimitedWidth))
-        let minimumWidth = min(240, maximumWidth)
-        let preferredWidth = min(availableWidth * Self.widthFillRatio, maximumWidth)
-        let width = max(minimumWidth, preferredWidth)
-        let scale = width / Self.illustrationBaseSize.width
-
-        return LayoutMetrics(
-            illustrationSize: CGSize(width: width, height: width / Self.illustrationAspectRatio),
-            messageSpacing: messageSpacing(for: scale)
-        )
+    private var active: Bool {
+        windowVisible && appearsActive && scenePhase == .active && !reduceMotion && !paused && !lowPower
     }
 
-    private func responsiveMaximumWidth(for availableWidth: CGFloat) -> CGFloat {
-        min(
-            Self.expandedMaximumWidth,
-            max(Self.compactMaximumWidth, availableWidth * Self.widthFillRatio)
-        )
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let playing = active && !resting && artwork != nil
+            Canvas { [artwork, scene] context, bounds in
+                guard let artwork, bounds.width > 0, bounds.height > 0 else { return }
+                scene.draw(in: context, size: bounds, artwork: artwork)
+            }
+            .background { RepoFishGrid() }
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                guard active else { return }
+                switch phase {
+                case .active(let location):
+                    pointer = location
+                    lastInteraction = CACurrentMediaTime()
+                    resting = false
+                case .ended:
+                    pointer = nil
+                }
+            }
+            .task(id: playing ? size : .zero) {
+                guard playing, size.width > 0, size.height > 0 else { return }
+                lastInteraction = CACurrentMediaTime()
+                await RepoFishScene.play(lastInteraction: { lastInteraction }) { step in
+                    scene.advance(by: step, size: size, pointer: pointer)
+                }
+                // 只有自然空闲才进入休眠，取消的旧任务不能暂停刚恢复的画布。
+                if !Task.isCancelled { resting = true }
+            }
+        }
+        .clipped()
+        .background { SidebarWindowVisibilityProbe(isVisible: $windowVisible) }
+        .task(id: colorScheme) {
+            let prepared = await RepoFishArtwork.load(dark: colorScheme == .dark)
+            guard !Task.isCancelled else { return }
+            artwork = prepared
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .onChange(of: active) { _, _ in
+            pointer = nil
+            resting = false
+        }
     }
+}
 
-    private func messageSpacing(for scale: CGFloat) -> CGFloat {
-        let scaled = Self.minimumMessageSpacing + max(0, scale - 1) * 22
-        return min(Self.maximumMessageSpacing, scaled)
+/// 网格只随窗口尺寸变化，不和鱼身一起每帧重建。
+private struct RepoFishGrid: View {
+    var body: some View {
+        Canvas { context, size in
+            let unit = RepoFishScene.cellWidth(size)
+            guard unit > 0 else { return }
+            var grid = Path()
+            for column in stride(from: unit, to: size.width, by: unit) {
+                grid.move(to: CGPoint(x: column, y: 0))
+                grid.addLine(to: CGPoint(x: column, y: size.height))
+            }
+            for row in stride(from: unit * 1.5, to: size.height, by: unit * 1.5) {
+                grid.move(to: CGPoint(x: 0, y: row))
+                grid.addLine(to: CGPoint(x: size.width, y: row))
+            }
+            context.stroke(grid, with: .color(.primary.opacity(0.045)), lineWidth: 0.5)
+        }
     }
-
 }
