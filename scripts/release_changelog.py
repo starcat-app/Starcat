@@ -12,6 +12,7 @@ import argparse
 import os
 import plistlib
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import NamedTuple
 
@@ -96,10 +97,33 @@ def render(
     return "\n\n".join(parts) + "\n"
 
 
+def validate_published_history(source: Path, version: str, rendered: dict[str, str]) -> None:
+    """以 Direct 两个更新源为依据，防止历史版本因误留待发布标记而从双语快照同时消失。"""
+    target = version_key(release_identity(version)[0])
+    published = set()
+    for filename in ("appcast.xml", "appcast-development.xml"):
+        feed = source / filename
+        if not feed.is_file():
+            continue
+        for item in ET.parse(feed).findall("channel/item"):
+            # 同一营销版本的多个 Beta 共用一个日志区段，目标和未来版本不属于本次历史。
+            previous = item.findtext("{*}shortVersionString", "").strip()
+            if not re.fullmatch(r"\d+\.\d+\.\d+", previous):
+                raise ValueError(f"{feed} 无效的 sparkle:shortVersionString：{previous}")
+            if version_key(previous) < target:
+                published.add(previous)
+    for name, text in rendered.items():
+        present = {entry.version for entry in sections(text) if entry.body}
+        missing = sorted(published - present, key=version_key)
+        if missing:
+            raise ValueError(f"{source / name} 缺少已发布的历史版本：{', '.join(missing)}，请核对正文和待发布标记")
+
+
 def prepare(source: Path, output: Path, version: str) -> None:
     """先验证两种语言再写快照；正式版仍要求源目标节已经去掉待发布。"""
     allow_pending = "-beta." in version
     rendered = {name: render((source / name).read_text(), version, allow_pending=allow_pending) for name in FILES}
+    validate_published_history(source, version, rendered)
     expected = {**rendered, "release-version.txt": version + "\n"}
     # 同一版本重走新构建入口时，不能在 tag 检查之前覆盖已有产物对应的说明。
     if any((output / name).exists() for name in expected):
@@ -184,7 +208,7 @@ def main() -> None:
                     prepare(args.source_root, args.output_root, args.version)
                 else:
                     finalize(args.source_root, args.output_root, args.version)
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, ET.ParseError) as error:
         parser.exit(1, f"[release-changelog] ERROR: {error}\n")
 
 

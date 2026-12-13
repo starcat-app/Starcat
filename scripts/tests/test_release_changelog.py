@@ -91,6 +91,33 @@ class ReleaseChangelogTests(unittest.TestCase):
             changelog.prepare(self.source, self.snapshot, "1.9.3-beta.1")
         self.assertFalse(self.snapshot.exists())
 
+    def test_published_history_cannot_disappear_from_either_language(self):
+        """双语都漏掉旧 Beta 时，相互比对无法发现，必须以持久化更新源为准。"""
+        feed = ('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
+                '<channel><item><sparkle:shortVersionString>{}</sparkle:shortVersionString>'
+                '</item></channel></rss>')
+        (self.source / "appcast.xml").write_text(feed.format("1.9.1"))
+        (self.source / "appcast-development.xml").write_text(feed.format("1.9.2"))
+        with self.assertRaisesRegex(ValueError, r"CHANGELOG\.md.*1\.9\.2"):
+            changelog.prepare(self.source, self.snapshot, "1.9.3-beta.1")
+        self.assertFalse(self.snapshot.exists())
+
+        fixed = WORKING.replace("1.9.2-待发布", "1.9.2 Beta 3").replace("Draft: Not public history.", "Published.")
+        (self.source / "CHANGELOG.md").write_text(fixed)
+        with self.assertRaisesRegex(ValueError, r"CHANGELOG-ZH\.md.*1\.9\.2"):
+            changelog.prepare(self.source, self.snapshot, "1.9.3-beta.1")
+        for broken in [fixed.split("## 1.9.1")[0], fixed.split("### Fixes\n\n- Previous")[0]]:
+            (self.source / "CHANGELOG-ZH.md").write_text(broken)
+            with self.assertRaisesRegex(ValueError, r"CHANGELOG-ZH\.md.*1\.9\.1"):
+                changelog.prepare(self.source, self.snapshot, "1.9.3-beta.1")
+            self.assertFalse(self.snapshot.exists())
+
+        (self.source / "CHANGELOG-ZH.md").write_text(fixed)
+        changelog.prepare(self.source, self.snapshot, "1.9.3-beta.1")
+        for name in changelog.FILES:
+            self.assertEqual([entry.version for entry in changelog.sections((self.snapshot / name).read_text())],
+                             ["1.9.3", "1.9.2", "1.9.1"])
+
     def test_resume_uses_original_snapshot_after_working_copy_changes(self):
         changelog.prepare(self.source, self.snapshot, "1.9.3-beta.1")
         original = {name: (self.source / name).read_text() for name in changelog.FILES}
