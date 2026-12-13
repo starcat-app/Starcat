@@ -14,10 +14,43 @@ import WebKit
 struct DailyRecommendationWebView: NSViewRepresentable {
     let snapshot: DailyRecommendationWebSnapshot
     let onAction: (DailyRecommendationWebAction) -> Bool
+    let onStarWave: (StarWave?) -> Void
     let onFailure: () -> Void
 
+    /// WebView 只提供当前卡片在视口中的位置。点阵和折射复用原生组件，纹理不回传网页。
+    struct StarWave {
+        let layout: Layout
+        let image: NSImage?
+        let playbackChanged: (Bool) -> Void
+
+        struct Layout {
+            let card: CGRect
+            let visible: CGRect
+            let source: CGRect
+            let cornerRadius: CGFloat
+
+            /// 保留完整卡片坐标系。窄窗口滚动后仅取可见部分，不能把波源移到裁剪边上。
+            init?(body: [String: Any], bounds: CGRect) {
+                func rect(_ key: String) -> CGRect? {
+                    guard let values = body[key] as? [Double], values.count == 4, values.allSatisfy(\.isFinite),
+                          values[2] > 0, values[3] > 0 else { return nil }
+                    return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+                }
+                guard let card = rect("card"), let button = rect("button"), let viewport = rect("viewport"),
+                      let radius = body["radius"] as? Double, radius.isFinite, radius >= 0,
+                      card.contains(button) else { return nil }
+                let visible = card.intersection(viewport).intersection(bounds)
+                guard !visible.isEmpty else { return nil }
+                self.card = card
+                self.visible = visible
+                source = button.offsetBy(dx: -card.minX, dy: -card.minY)
+                cornerRadius = radius
+            }
+        }
+    }
+
     func makeCoordinator() -> Coordinator {
-        Coordinator(snapshot: snapshot, onAction: onAction, onFailure: onFailure)
+        Coordinator(snapshot: snapshot, onAction: onAction, onStarWave: onStarWave, onFailure: onFailure)
     }
 
     func makeNSView(context: Context) -> WKWebView {
@@ -42,12 +75,9 @@ struct DailyRecommendationWebView: NSViewRepresentable {
 
     func updateNSView(_ web: WKWebView, context: Context) {
         let coordinator = context.coordinator
-        let captureContextChanged = coordinator.snapshot.context != snapshot.context
-            || coordinator.snapshot.dark != snapshot.dark || coordinator.snapshot.scale != snapshot.scale
-            || coordinator.snapshot.locale != snapshot.locale || snapshot.reduceMotion
-        if captureContextChanged { coordinator.cancelStarCapture() }
         coordinator.snapshot = snapshot
         coordinator.onAction = onAction
+        coordinator.onStarWave = onStarWave
         coordinator.onFailure = onFailure
         coordinator.flush()
     }
@@ -55,7 +85,7 @@ struct DailyRecommendationWebView: NSViewRepresentable {
     static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
         coordinator.ready = false
         coordinator.sendTask?.cancel()
-        coordinator.cancelStarCapture()
+        coordinator.waveTask?.cancel()
         web.configuration.userContentController.removeScriptMessageHandler(forName: "dailyDiscovery")
         web.evaluateJavaScript("window.starcatDiscovery?.destroy()")
         web.stopLoading()
@@ -69,20 +99,23 @@ struct DailyRecommendationWebView: NSViewRepresentable {
         weak var web: WKWebView?
         var snapshot: DailyRecommendationWebSnapshot
         var onAction: (DailyRecommendationWebAction) -> Bool
+        var onStarWave: (StarWave?) -> Void
         var onFailure: () -> Void
         var initialURL: URL?
         var ready = false
         var sendTask: Task<Void, Never>?
-        private var starCaptureTask: Task<Void, Never>?
+        var waveTask: Task<Void, Never>?
         private var sentSnapshot: DailyRecommendationWebSnapshot?
         private var sending = false
         private var initialNavigationAllowed = false
 
         init(snapshot: DailyRecommendationWebSnapshot,
              onAction: @escaping (DailyRecommendationWebAction) -> Bool,
+             onStarWave: @escaping (StarWave?) -> Void,
              onFailure: @escaping () -> Void) {
             self.snapshot = snapshot
             self.onAction = onAction
+            self.onStarWave = onStarWave
             self.onFailure = onFailure
         }
 
@@ -98,18 +131,59 @@ struct DailyRecommendationWebView: NSViewRepresentable {
             }
             guard ready else { return }
             if body["type"] as? String == "error" { onFailure(); return }
+            // 成功后候选已被移除。波纹只核对原生回执，不再走要求候选仍在列表里的写操作入口。
+            if body["type"] as? String == "starWave" {
+                presentStarWave(body)
+                return
+            }
+            if body["type"] as? String == "endStarWave" {
+                waveTask?.cancel()
+                onStarWave(nil)
+                return
+            }
             let action = DailyRecommendationWebAction(
                 body: body, context: snapshot.context,
                 allowedIDs: Set(snapshot.items.compactMap { Int64($0.id) })
             )
-            if body["type"] as? String == "star" {
-                if let action, case let .star(id, requestID, context) = action, onAction(action) {
-                    captureStarCard(id: id, requestID: requestID, context: context, body: body)
-                } else {
-                    rejectStar(body)
-                }
-            } else if let action {
-                _ = onAction(action)
+            guard let action, onAction(action) else {
+                if body["type"] as? String == "star" { rejectStar(body) }
+                return
+            }
+        }
+
+        /// WebKit 不能直接做 SwiftUI 的 layerEffect。只在成功后取一次旧卡，取图失败仍能在原卡上播放完整点阵。
+        private func presentStarWave(_ body: [String: Any]) {
+            guard let web, let feedback = snapshot.starFeedback, feedback.phase == .succeeded,
+                  feedback.context == body["context"] as? String, feedback.id == body["id"] as? String,
+                  feedback.requestID == body["requestID"] as? String else { return }
+            guard !snapshot.reduceMotion, let layout = StarWave.Layout(body: body, bounds: web.bounds) else {
+                updateStarWave(feedback, playing: false)
+                return
+            }
+            waveTask?.cancel()
+            let configuration = WKSnapshotConfiguration()
+            configuration.rect = layout.visible
+            waveTask = Task { @MainActor [weak self, weak web] in
+                guard let web, !Task.isCancelled else { return }
+                let image = try? await web.takeSnapshot(configuration: configuration)
+                guard let self, !Task.isCancelled, ready, snapshot.starFeedback == feedback,
+                      !snapshot.reduceMotion else { return }
+                onStarWave(StarWave(layout: layout, image: image) { [weak self] playing in
+                    self?.updateStarWave(feedback, playing: playing)
+                })
+            }
+        }
+
+        /// 由共享组件的实际播放状态驱动卡面交接，网页不用另起计时器估算波峰或结束时间。
+        private func updateStarWave(_ feedback: DailyRecommendationWebSnapshot.StarFeedback, playing: Bool) {
+            guard ready, snapshot.starFeedback == feedback else { return }
+            web?.callAsyncJavaScript(
+                "window.starcatDiscovery?.starWaveChanged(context, id, requestID, playing)",
+                arguments: ["context": feedback.context, "id": feedback.id,
+                            "requestID": feedback.requestID, "playing": playing],
+                in: nil, in: .page
+            ) { [weak self] result in
+                if case .failure = result, let self, ready, snapshot.starFeedback == feedback { onFailure() }
             }
         }
 
@@ -126,40 +200,20 @@ struct DailyRecommendationWebView: NSViewRepresentable {
             }
         }
 
-        /// 只取当前卡面作折射纹理。取图与 Star 请求并行，结果来不及也能照常切卡。
-        private func captureStarCard(id: Int64, requestID: String, context: String, body: [String: Any]) {
-            guard !snapshot.reduceMotion, let web,
-                  let bounds = body["cardRect"] as? [String: Double],
-                  let x = bounds["x"], let y = bounds["y"],
-                  let width = bounds["width"], let height = bounds["height"],
-                  x.isFinite, y.isFinite, width.isFinite, height.isFinite, width > 0, height > 0 else { return }
-            let rect = CGRect(x: x, y: y, width: width, height: height)
-            guard web.bounds.contains(rect.integral) else { return }
-
-            cancelStarCapture()
-            let configuration = WKSnapshotConfiguration()
-            configuration.rect = rect
-            configuration.snapshotWidth = NSNumber(value: min(width, 820))
-            starCaptureTask = Task { @MainActor [weak self, weak web] in
-                guard let web, !Task.isCancelled,
-                      let image = try? await web.takeSnapshot(configuration: configuration),
-                      !Task.isCancelled, let self, ready, snapshot.context == context,
-                      let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-                      let data = NSBitmapImageRep(cgImage: bitmap).representation(using: .png, properties: [:])
-                else { return }
-                _ = try? await web.callAsyncJavaScript(
-                    "window.starcatDiscovery?.prepareStarImage(context, id, requestID, source)",
-                    arguments: ["context": context, "id": String(id), "requestID": requestID,
-                                "source": "data:image/png;base64,\(data.base64EncodedString())"],
-                    in: nil, contentWorld: .page
-                )
-            }
-        }
-
-        func cancelStarCapture() {
-            starCaptureTask?.cancel()
-            starCaptureTask = nil
-        }
+        /// 卡背与原生页头使用同一渠道图标。只生成一次小尺寸 PNG，不放宽网页资源权限。
+        static let cardBackIcon: String = {
+            guard let bitmap = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 96, pixelsHigh: 96, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ), let graphics = NSGraphicsContext(bitmapImageRep: bitmap) else { return "" }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = graphics
+            graphics.imageInterpolation = .high
+            DockIconStyle.originalImage.draw(in: CGRect(x: 0, y: 0, width: 96, height: 96))
+            NSGraphicsContext.restoreGraphicsState()
+            guard let png = bitmap.representation(using: .png, properties: [:]) else { return "" }
+            return "data:image/png;base64,\(png.base64EncodedString())"
+        }()
 
         /// 通过结构化参数传值，仓库简介中的引号、HTML 或脚本片段都只是文本。
         func flush() {
@@ -172,8 +226,9 @@ struct DailyRecommendationWebView: NSViewRepresentable {
                     let data = try JSONEncoder().encode(next)
                     let payload = try JSONSerialization.jsonObject(with: data)
                     _ = try await web.callAsyncJavaScript(
-                        "window.starcatDiscovery.update(payload)",
-                        arguments: ["payload": payload], in: nil, contentWorld: .page
+                        "window.starcatDiscovery.update(payload, cardBackIcon)",
+                        arguments: ["payload": payload, "cardBackIcon": sentSnapshot == nil ? Self.cardBackIcon : ""],
+                        in: nil, contentWorld: .page
                     )
                     guard !Task.isCancelled, ready else { return }
                     sentSnapshot = next

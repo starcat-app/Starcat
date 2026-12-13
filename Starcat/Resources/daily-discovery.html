@@ -6,23 +6,22 @@
 <title>Starcat</title><style>
     #starcat-refined {
       color-scheme: light;
-      --sd-text: light-dark(#25262a, #f2f0ec);
-      --sd-secondary: light-dark(#59585e, #c2bec8);
-      --sd-background: light-dark(#eeece9, #191b23);
-      --sd-surface: light-dark(#fbfaf8, #292a34);
-      --sd-raised: light-dark(#ffffff, #353540);
-      --sd-line: light-dark(rgb(50 44 35 / 13%), rgb(255 246 234 / 13%));
-      --sd-edge: light-dark(rgb(255 255 255 / 95%), rgb(255 255 255 / 22%));
-      --sd-soft: light-dark(rgb(82 65 46 / 5%), rgb(255 255 255 / 5%));
-      --sd-accent: light-dark(#945320, #f0bc91);
-      --sd-accent-soft: light-dark(#f4e9dd, #423a35);
-      --sd-button: light-dark(#e4af80, #edba91);
-      --sd-on-button: #35271e;
-      --sd-shadow: light-dark(rgb(40 33 26 / 16%), rgb(0 0 0 / 44%));
-      --sd-chrome: light-dark(rgb(251 250 248 / 94%), rgb(41 42 52 / 94%));
+      --sd-text: light-dark(#1b1c20, #f7f7f9);
+      --sd-secondary: light-dark(#61646d, #b2b4bf);
+      --sd-background: light-dark(#ededf0, #1c1d24);
+      --sd-surface: light-dark(#f9f9fb, #282931);
+      --sd-raised: light-dark(#fff, #34353d);
+      --sd-line: light-dark(#17171a14, #ffffff1d);
+      --sd-edge: light-dark(#17191c15, #ffffff30);
+      --sd-soft: light-dark(#17171a0b, #ffffff11);
+      --sd-accent: light-dark(#ae6309, #ffcd77);
+      --sd-button: light-dark(#ffd683, #ffd28a);
+      --sd-on-button: #40290b;
+      --sd-shadow: light-dark(#1b1c2b20, #0000004d);
+      --sd-chrome: light-dark(#ffffffab, #ffffff12);
       --sd-scale: 1;
+      --sd-unit: calc(1px * var(--sd-scale));
       --sd-luster: .55;
-      --sd-ease: cubic-bezier(.22, 1, .36, 1);
       color: var(--sd-text);
       font: calc(13px * var(--sd-scale))/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
       text-align: left;
@@ -33,75 +32,64 @@
     #starcat-refined button, #starcat-refined a { font: inherit; }
     #starcat-refined button:disabled { opacity: .45; cursor: default; }
     #starcat-refined h1, #starcat-refined h2, #starcat-refined h3, #starcat-refined p { margin: 0; }
-    #starcat-refined .sd-window {
-      position: relative;
-      isolation: isolate;
-      overflow: hidden;
-      min-height: 686px;
-      border: 1px solid var(--sd-line);
-      border-radius: 16px;
-      background: var(--sd-background);
+    /* 卡堆与翻页路径共用实际卡宽。容器的 1em 对应 10 个随界面字号缩放的设计像素。 */
+    #starcat-refined .sd-stage {
+      display: grid; grid-template-columns: minmax(0, 1fr); isolation: isolate;
+      width: min(calc(680 * var(--sd-unit)), 100% - 88px); margin-inline: auto;
+      container-type: inline-size; font-size: calc(10 * var(--sd-unit));
+      -webkit-user-select: none; user-select: none; touch-action: pan-y;
     }
-    #starcat-refined .sd-heading {
-      display: flex;
-      align-items: flex-end;
-      flex-wrap: wrap;
-      gap: 4px 18px;
-      width: min(calc(800px * var(--sd-scale)), calc(100% - 100px));
-      margin: 23px auto 20px;
-      padding: 10px 14px;
-      border: 1px solid var(--sd-line);
-      border-radius: 10px;
-      background: var(--sd-chrome);
-    }
-    #starcat-refined .sd-heading h1 { font-size: calc(20px * var(--sd-scale)); font-weight: 600; }
-    #starcat-refined .sd-heading p { padding-bottom: 2px; color: var(--sd-secondary); font-size: calc(13px * var(--sd-scale)); }
-    #starcat-refined .sd-stage { position: relative; display: flex; justify-content: center; width: min(calc(800px * var(--sd-scale)), calc(100% - 100px)); margin-inline: auto; perspective: 1700px; }
-    #starcat-refined .sd-main { position: relative; z-index: 2; width: 100%; min-width: 0; }
+    #starcat-refined .sd-layer { grid-area: 1 / 1; min-width: 0; cursor: pointer; }
+    #starcat-refined .sd-main { cursor: grab; }
+    #starcat-refined .sd-grabbing .sd-layer { cursor: grabbing; }
+    #starcat-refined .sd-moving .sd-layer, #starcat-refined .sd-dealing .sd-tile { will-change: transform; }
+    #starcat-refined .sd-moving .sd-shade, #starcat-refined .sd-moving .sd-actions { will-change: opacity; }
+    #starcat-refined .sd-layer:not(.sd-main) .sd-tilt { pointer-events: none; }
     #starcat-refined .sd-tilt {
-      transform: rotateX(var(--sd-rx, 0deg)) rotateY(var(--sd-ry, 0deg));
-      transition: transform 220ms var(--sd-ease);
-      transform-style: preserve-3d;
+      transform: perspective(1700px) rotateX(var(--sd-rx, 0deg)) rotateY(var(--sd-ry, 0deg));
+      transition: transform 180ms ease-out;
     }
+    #starcat-refined .sd-moving .sd-tilt, #starcat-refined .sd-tilt.sd-starring { transform: none; transition: none; }
     #starcat-refined .sd-card {
-      position: relative;
-      /* 分区尺寸只跟随界面倍率；顶部高度按三行项目描述固定，长文本、理由异步更新或隐藏都不能改变卡面和按钮位置。 */
-      display: grid;
-      grid-template-rows: auto minmax(0, 1fr) auto;
-      height: calc(430px * var(--sd-scale));
-      overflow: hidden;
-      border: 1px solid light-dark(#bdb5ad, #76717a);
-      border-radius: 16px;
-      background: linear-gradient(135deg, var(--sd-raised), var(--sd-surface) 62%);
-      box-shadow: 0 28px 65px -18px var(--sd-shadow), 0 5px 15px -5px var(--sd-shadow), inset 0 1px var(--sd-edge);
+      --sd-pad: 32px;
+      --sd-avatar: 64px;
+      --sd-height: 360px;
+      --sd-top: 170px;
+      position: relative; display: grid;
+      grid-template: calc(var(--sd-top) * var(--sd-scale)) minmax(0, 1fr) auto / minmax(0, 1fr);
+      height: calc(var(--sd-height) * var(--sd-scale));
+      padding: calc(24 * var(--sd-unit)) calc(var(--sd-pad) * var(--sd-scale)) calc(25 * var(--sd-unit));
+      overflow: hidden; border: 1px solid var(--sd-edge); border-radius: 20px;
+      background:
+        radial-gradient(circle min(39cqw, 205px) at calc(100% - (var(--sd-pad) + var(--sd-avatar) / 2) * var(--sd-scale)) calc(45 * var(--sd-unit)),
+          var(--sd-halo, transparent), transparent),
+        linear-gradient(142deg, var(--sd-raised), var(--sd-surface));
+      box-shadow: 0 10px 28px -7px var(--sd-shadow), 0 2px 6px -3px var(--sd-shadow);
       overflow-wrap: anywhere;
     }
+    #starcat-refined .sd-main .sd-card { box-shadow: 0 16px 36px -12px var(--sd-shadow), 0 3px 10px -6px var(--sd-shadow); }
+    #starcat-refined .sd-card::before, #starcat-refined .sd-shade {
+      content: ""; position: absolute; inset: 0; z-index: 5; pointer-events: none; border-radius: inherit;
+    }
     #starcat-refined .sd-card::before {
-      content: "";
-      position: absolute;
-      inset: 1px;
-      z-index: 5;
-      pointer-events: none;
-      border: 1px solid light-dark(rgb(255 255 255 / 65%), rgb(255 255 255 / 6%));
-      border-radius: 14px;
-      background: radial-gradient(ellipse at var(--sd-mx, 30%) var(--sd-my, 10%), light-dark(rgb(255 255 255 / 20%), rgb(255 248 236 / 8%)), transparent 58%);
-      opacity: var(--sd-luster);
+      background: radial-gradient(ellipse 44% 62% at var(--sd-mx, 50%) var(--sd-my, 50%), light-dark(#ffffff44, #ffffff18), transparent);
+      opacity: 0; transition: opacity 160ms ease-out;
     }
-    /* 为两行项目名、三行描述及统计预留固定高度；内边距随字号缩放，避免小倍率或长标题挤掉第三行。 */
-    #starcat-refined .sd-card-top { grid-row: 1; display: flex; align-items: stretch; height: calc(254px * var(--sd-scale)); min-height: 0; overflow: hidden; border-bottom: 1px solid var(--sd-line); }
+    #starcat-refined .sd-tracking .sd-card::before { opacity: var(--sd-luster); }
+    #starcat-refined .sd-shade { background: var(--sd-surface); opacity: 0; }
+    /* 介绍和理由有固定行数，异步返回的内容不挪动按钮，也不改变相邻卡的轨迹。 */
+    #starcat-refined .sd-card-top {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: calc(var(--sd-avatar) * var(--sd-scale)) 1fr calc(20 * var(--sd-unit));
+      column-gap: calc(12 * var(--sd-unit)); padding-bottom: calc(14 * var(--sd-unit));
+      border-bottom: 1px solid var(--sd-line);
+    }
     #starcat-refined .sd-cover {
-      position: relative;
-      /* 左侧封面为正方形：高度随三行描述固定，宽度由该高度决定，避免被项目名或描述长度挤变形。 */
-      flex: 0 0 auto;
-      height: 100%;
-      aspect-ratio: 1 / 1;
-      overflow: hidden;
-      min-height: 0;
-      isolation: isolate;
-      border-right: 1px solid var(--sd-line);
-      background: var(--sd-background);
+      grid-area: 1 / 2; position: relative; overflow: hidden;
+      width: calc(var(--sd-avatar) * var(--sd-scale)); aspect-ratio: 1;
+      border-radius: 50%; box-shadow: 0 0 0 2px #ffffffcd, 0 0 0 3px var(--sd-edge);
+      background: var(--sd-surface);
     }
-    /* 左侧整块展示 owner 头像，等比完整显示，保持个人和组织头像的辨识度。 */
     #starcat-refined .sd-cover-image {
       position: absolute; inset: 0; width: 100%; height: 100%;
       object-fit: contain; opacity: 0; transition: opacity 180ms ease-out;
@@ -116,8 +104,8 @@
     }
     /* 加载失败只保留中性图片占位，不再用项目缩写冒充封面。 */
     #starcat-refined .sd-cover[data-state="failed"] .sd-cover-placeholder::before {
-      content: ""; width: 44px; height: 34px; border: 2px solid var(--sd-secondary); border-radius: 6px; opacity: .55;
-      background: linear-gradient(135deg, transparent 50%, var(--sd-secondary) 51% 65%, transparent 66%) center / 28px 20px no-repeat;
+      content: ""; width: 40%; height: 32%; border: 2px solid var(--sd-secondary); border-radius: 4px; opacity: .55;
+      background: linear-gradient(135deg, transparent 50%, var(--sd-secondary) 51% 65%, transparent 66%) center / 80% 80% no-repeat;
     }
     #starcat-refined .sd-cover[data-state="ready"] .sd-cover-image { opacity: 1; }
     #starcat-refined .sd-cover[data-state="ready"] .sd-cover-placeholder { opacity: 0; }
@@ -125,101 +113,78 @@
       from { background-position: 100% 0; }
       to { background-position: -100% 0; }
     }
-    #starcat-refined .sd-project-info { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: calc(22px * var(--sd-scale)) calc(24px * var(--sd-scale)); }
-    #starcat-refined .sd-owner { display: flex; flex-shrink: 0; align-items: center; gap: 9px; color: var(--sd-secondary); font-size: calc(12px * var(--sd-scale)); }
-    #starcat-refined .sd-owner [data-field="owner"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #starcat-refined .sd-avatar { width: calc(25px * var(--sd-scale)); height: calc(25px * var(--sd-scale)); flex: 0 0 auto; border: 1px solid var(--sd-line); border-radius: 7px; background-color: var(--sd-accent-soft); background-position: center; background-size: cover; }
-    /* 固定卡面只展示有限行数摘要；项目描述放宽到三行，避免中英混排时过度裁切。保留完整文本供辅助功能读取，项目全文仍从详情查看。 */
-    #starcat-refined .sd-project-name, #starcat-refined .sd-description, #starcat-refined .sd-reason {
-      display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden;
+    #starcat-refined .sd-project-info { min-width: 0; align-self: center; }
+    #starcat-refined .sd-project-name, #starcat-refined .sd-owner, #starcat-refined .sd-reason-heading h3,
+    #starcat-refined .sd-language span, #starcat-refined .sd-actions button span {
+      min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    #starcat-refined .sd-description { -webkit-line-clamp: 3; }
-    #starcat-refined .sd-project-name, #starcat-refined .sd-reason { -webkit-line-clamp: 2; }
-    #starcat-refined .sd-project-name { flex-shrink: 0; height: 2.8em; margin: calc(12px * var(--sd-scale)) 0 calc(10px * var(--sd-scale)); font-size: calc(20px * var(--sd-scale)); line-height: 1.4; font-weight: 600; }
-    #starcat-refined .sd-project-name span:first-child { color: var(--sd-secondary); font-weight: 400; }
-    /* 短描述也占满三行，禁止 flex 压缩导致实际只能显示两行。 */
-    #starcat-refined .sd-description { flex-shrink: 0; height: 5.1em; min-height: 0; font-size: calc(14px * var(--sd-scale)); line-height: 1.7; }
-    /* 与中栏属性条一致：自然宽度胶囊、紧凑间距和图标计数；单行避免统计挤占三行描述的固定空间。 */
-    #starcat-refined .sd-metrics { display: flex; flex-shrink: 0; align-items: center; gap: calc(8px * var(--sd-scale)); margin-top: auto; padding-top: calc(10px * var(--sd-scale)); color: var(--sd-secondary); font-size: calc(11px * var(--sd-scale)); line-height: 1.4; }
-    #starcat-refined .sd-metric { display: inline-flex; flex: 0 0 auto; align-items: center; gap: calc(4px * var(--sd-scale)); padding: calc(3px * var(--sd-scale)) calc(7px * var(--sd-scale)); border-radius: 999px; background: light-dark(rgb(37 38 42 / 8%), rgb(242 240 236 / 12%)); white-space: nowrap; font-variant-numeric: tabular-nums; }
-    #starcat-refined .sd-metric svg { width: 1em; height: 1em; flex: 0 0 auto; }
-    #starcat-refined .sd-language { flex: 0 1 auto; min-width: 0; max-width: calc(110px * var(--sd-scale)); color: var(--sd-text); }
-    #starcat-refined .sd-language [data-field="language"] { overflow: hidden; text-overflow: ellipsis; }
-    #starcat-refined .sd-language::before { content: ""; flex: 0 0 auto; width: calc(7px * var(--sd-scale)); height: calc(7px * var(--sd-scale)); border-radius: 50%; background: var(--sd-lang, var(--sd-secondary)); }
-    #starcat-refined .sd-stars svg { color: var(--sd-text); }
-    #starcat-refined .sd-forks { color: light-dark(#2563eb, #60a5fa); background: light-dark(rgb(37 99 235 / 12%), rgb(96 165 250 / 12%)); }
-    #starcat-refined .sd-recommend { grid-row: 2; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 18px 24px 0; }
-    #starcat-refined .sd-reason-heading { display: flex; flex-shrink: 0; align-items: center; gap: 12px; margin-bottom: 8px; }
-    #starcat-refined .sd-reason-heading h3 { font-size: calc(14px * var(--sd-scale)); font-weight: 600; }
-    #starcat-refined .sd-reason { min-width: 0; min-height: 0; font-size: calc(14px * var(--sd-scale)); line-height: 1.7; }
-    #starcat-refined .sd-recommend.sd-general { display: flex; flex-direction: row; flex-wrap: wrap; align-items: baseline; align-content: flex-start; gap: 4px 12px; color: var(--sd-secondary); }
-    #starcat-refined .sd-general .sd-reason-heading { margin: 0; }
-    #starcat-refined .sd-general .sd-reason-heading h3, #starcat-refined .sd-general .sd-reason { font-size: calc(12px * var(--sd-scale)); font-weight: 400; }
-    #starcat-refined .sd-actions { grid-row: 3; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 18px 24px 22px; }
+    #starcat-refined .sd-project-name {
+      /* 先按实际字宽缩小，达到 15 号的阅读下限后才省略。拖动窗口时无需重新测量文字。 */
+      --sd-room: calc(100cqw - (var(--sd-pad) * 2 + var(--sd-avatar) + 14px) * var(--sd-scale));
+      font-size: clamp(1.5em, var(--sd-room) / var(--sd-name-width, 1), var(--sd-name-size, 3.1em));
+      line-height: 1.22; font-weight: 700; letter-spacing: -.025em;
+    }
+    #starcat-refined .sd-owner { color: var(--sd-secondary); font-size: 1.4em; font-weight: 500; }
+    #starcat-refined .sd-description, #starcat-refined .sd-reason {
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+      white-space: pre-wrap; align-self: start; min-height: 0;
+    }
+    #starcat-refined .sd-description {
+      grid-area: 2 / 1 / auto / -1; margin-top: calc(10 * var(--sd-unit));
+      font-size: 1.6em; line-height: calc(24 * var(--sd-unit)); color: light-dark(#353840, #e0e1e9);
+    }
+    #starcat-refined .sd-metrics {
+      grid-area: 3 / 1 / auto / -1; display: flex; align-items: center; gap: calc(23 * var(--sd-unit));
+      color: var(--sd-secondary); font-size: 1.3em; font-weight: 500; line-height: 1.4;
+    }
+    #starcat-refined .sd-metric { display: inline-flex; flex: none; align-items: center; gap: .4em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    #starcat-refined .sd-metric svg, #starcat-refined .sd-reason-heading svg { width: 1.15em; height: 1.15em; flex: none; }
+    #starcat-refined .sd-language { flex: 0 1 auto; min-width: 0; }
+    #starcat-refined .sd-language::before { content: ""; flex: none; width: .7em; height: .7em; border-radius: 50%; background: var(--sd-lang, var(--sd-secondary)); }
+    #starcat-refined .sd-recommend { grid-row: 2; padding-top: calc(15 * var(--sd-unit)); min-height: 0; overflow: hidden; font-size: 1.4em; line-height: 1.5; }
+    #starcat-refined .sd-reason-heading { display: flex; align-items: center; gap: .45em; margin-bottom: .3em; }
+    #starcat-refined .sd-reason-heading svg { color: var(--sd-accent); }
+    #starcat-refined .sd-reason-heading h3 { font-size: inherit; font-weight: 600; }
+    #starcat-refined .sd-reason { color: var(--sd-secondary); }
+    #starcat-refined .sd-general h3 { color: var(--sd-secondary); }
+    #starcat-refined .sd-actions { grid-row: 3; display: flex; align-items: center; gap: calc(10 * var(--sd-unit)); }
     #starcat-refined .sd-button {
       position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-      min-height: 36px; padding: 8px 15px; border: 1px solid var(--sd-line); border-radius: 8px;
-      color: var(--sd-text); background: var(--sd-soft); font-size: calc(12px * var(--sd-scale)); font-weight: 500;
-      text-decoration: none; white-space: nowrap;
-      box-shadow: inset 0 1px light-dark(rgb(255 255 255 / 90%), rgb(255 255 255 / 5%));
+      min-width: 0; min-height: calc(36 * var(--sd-unit)); padding: 0 1em; border: 1px solid var(--sd-line); border-radius: 10px;
+      color: var(--sd-text); background: var(--sd-soft); font-size: calc(13 * var(--sd-unit)); font-weight: 500;
       transition: background 160ms, box-shadow 160ms;
     }
     #starcat-refined .sd-button:hover:not(:disabled) { background: var(--sd-line); }
     #starcat-refined .sd-button svg { width: calc(16px * var(--sd-scale)); height: calc(16px * var(--sd-scale)); flex: 0 0 auto; }
-    #starcat-refined .sd-star { gap: 6px; padding-inline: 12px; border-color: light-dark(#cb976c, #eac7a5); color: var(--sd-on-button); background: linear-gradient(140deg, light-dark(#f0c59c, #f3caa8), var(--sd-button)); box-shadow: inset 0 1px #fff5e957, 0 3px 10px rgb(150 96 54 / 10%); }
-    #starcat-refined .sd-star:hover { background: var(--sd-button); }
+    #starcat-refined .sd-star {
+      min-width: calc(92 * var(--sd-unit)); gap: 6px; border-color: #bd740b3c; color: var(--sd-on-button);
+      background: var(--sd-button); font-size: calc(14 * var(--sd-unit)); font-weight: 600;
+    }
+    #starcat-refined .sd-star:hover:not(:disabled) { background: #ffc359; box-shadow: 0 2px 6px var(--sd-shadow); }
+    #starcat-refined .sd-star svg, #starcat-refined .sd-dismiss svg { width: calc(18 * var(--sd-unit)); height: calc(18 * var(--sd-unit)); }
     #starcat-refined .sd-star[aria-busy="true"] { opacity: 1; color: var(--sd-on-button); background: light-dark(#ffdcb8, #f3caa8); box-shadow: 0 0 12px rgb(240 158 77 / 28%); }
-    #starcat-refined .sd-tilt.sd-starring { transform: none; transition: none; }
-    #starcat-refined .sd-star-prism { position: absolute; z-index: 7; pointer-events: none; }
-    #starcat-refined .sd-button.sd-dismiss { flex: 0 0 auto; width: max(36px, calc(36px * var(--sd-scale))); height: max(36px, calc(36px * var(--sd-scale))); margin-inline-start: auto; padding: 0; }
-    #starcat-refined .sd-peek {
-      position: absolute; z-index: 0; top: 50%; width: 180px; height: calc(100% - 44px); max-height: 360px; padding: 0;
-      overflow: hidden; border: 1px solid var(--sd-edge); border-radius: 16px;
-      color: var(--sd-secondary); background: linear-gradient(145deg, var(--sd-raised), var(--sd-surface));
-      box-shadow: 0 14px 25px -10px var(--sd-shadow), inset 0 1px var(--sd-edge);
-      opacity: .75; transition: transform 400ms var(--sd-ease), opacity 200ms;
+    #starcat-refined .sd-star:active:not(:disabled) { transform: scale(.96); background: #f6b540; }
+    /* 下一张已在点阵下方就位，保持按钮原色，避免余光结束时整排突然变亮。 */
+    #starcat-refined .sd-wave .sd-button:disabled { opacity: 1; }
+    #starcat-refined .sd-star.sd-starred svg { fill: currentColor; }
+    #starcat-refined .sd-button.sd-dismiss { margin-inline-start: auto; border-color: transparent; background: transparent; color: var(--sd-secondary); }
+    @container (width < 55.5em) {
+      #starcat-refined .sd-card { --sd-height: 384px; --sd-top: 194px; }
+      #starcat-refined .sd-description { -webkit-line-clamp: 3; }
     }
-    /* Side cards communicate depth only; project text is readable on the active card and in tooltips. */
-    #starcat-refined .sd-peek::before { content: ""; position: absolute; inset: 10px; border: 1px solid var(--sd-line); border-radius: 10px; pointer-events: none; }
-    #starcat-refined .sd-peek-left { left: -38px; transform: translateY(-50%) rotateY(-13deg) rotateZ(-4deg) scale(.92); }
-    #starcat-refined .sd-peek-right { right: -38px; transform: translateY(-50%) rotateY(13deg) rotateZ(4deg) scale(.92); }
-    #starcat-refined .sd-peek-left:hover { transform: translate(-8px, -50%) rotateZ(-4deg) scale(.94); opacity: .9; }
-    #starcat-refined .sd-peek-right:hover { transform: translate(8px, -50%) rotateZ(4deg) scale(.94); opacity: .9; }
-    #starcat-refined .sd-bottom {
-      width: min(calc(800px * var(--sd-scale)), calc(100% - 100px)); margin: 20px auto 0; display: grid; align-items: center; gap: 12px;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); grid-template-areas: "previous progress next";
-      color: var(--sd-secondary); font-size: calc(11px * var(--sd-scale));
+    @container (width < 45em) {
+      #starcat-refined .sd-card { --sd-pad: 20px; --sd-avatar: 50px; }
+      #starcat-refined .sd-project-name { --sd-name-size: 2.5em; }
+      #starcat-refined .sd-description { font-size: 1.5em; }
+      #starcat-refined .sd-metrics { gap: 1em; }
+      #starcat-refined .sd-actions .sd-button { padding-inline: .6em; }
+      #starcat-refined .sd-button.sd-dismiss { flex: none; width: calc(36 * var(--sd-unit)); padding: 0; }
+      #starcat-refined .sd-dismiss span { display: none; }
     }
-    /* Repository decisions stay on the card; browsing controls share one navigation bar. */
-    #starcat-refined .sd-bottom [data-action="previous"] { grid-area: previous; justify-self: start; }
-    #starcat-refined .sd-bottom .sd-next { grid-area: next; justify-self: end; }
-    #starcat-refined .sd-bottom .sd-text-button { min-width: 0; overflow-wrap: anywhere; }
-    #starcat-refined .sd-text-button { padding: 5px 10px; min-height: 30px; border: 1px solid var(--sd-line); border-radius: 6px; background: var(--sd-soft); color: var(--sd-text); font-size: calc(12px * var(--sd-scale)); }
-    #starcat-refined .sd-text-button:hover:not(:disabled) { background: var(--sd-line); }
-    #starcat-refined .sd-progress { grid-area: progress; justify-self: center; min-width: 0; display: flex; align-items: center; gap: 11px; margin: 0; font-variant-numeric: tabular-nums; }
-    #starcat-refined .sd-progress-track { display: flex; gap: 5px; }
-    @media (max-width: 800px) {
-      #starcat-refined .sd-stage, #starcat-refined .sd-heading, #starcat-refined .sd-bottom { width: calc(100% - 54px); }
-      #starcat-refined .sd-project-info { padding: calc(23px * var(--sd-scale)) calc(24px * var(--sd-scale)); }
-      #starcat-refined .sd-recommend { padding: 22px 24px 0; }
-      #starcat-refined .sd-actions { padding: 22px 24px; }
-    }
-    @media (max-width: 620px) {
-      #starcat-refined .sd-stage, #starcat-refined .sd-heading, #starcat-refined .sd-bottom { width: 100%; }
-      #starcat-refined .sd-peek { display: none; }
-      /* 紧凑窗口保留原有文字阅读宽度，封面只在双栏布局中显示。 */
-      #starcat-refined .sd-cover { display: none; }
-      #starcat-refined .sd-project-info { padding: calc(21px * var(--sd-scale)) calc(23px * var(--sd-scale)) calc(22px * var(--sd-scale)); }
-      #starcat-refined .sd-description { font-size: calc(14px * var(--sd-scale)); }
-      #starcat-refined .sd-recommend { padding: 20px 23px 0; }
-      #starcat-refined .sd-actions { padding: 20px 23px 22px; gap: 8px; }
-      #starcat-refined .sd-button { padding-inline: 12px; }
-      #starcat-refined .sd-bottom { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "progress progress" "previous next"; }
-    }
-    @media (max-width: 380px) {
-      #starcat-refined .sd-project-info, #starcat-refined .sd-recommend, #starcat-refined .sd-actions { padding-left: 18px; padding-right: 18px; }
-    }
-    @media (pointer: coarse) {
+    @container (width < 42em) {
+      #starcat-refined .sd-card { --sd-height: 416px; --sd-top: 208px; }
+      #starcat-refined .sd-description { -webkit-line-clamp: 4; }
+      #starcat-refined .sd-reason { -webkit-line-clamp: 3; }
     }
     @media (prefers-reduced-motion: reduce) {
       #starcat-refined *, #starcat-refined *::before, #starcat-refined *::after { transition: none !important; animation: none !important; }
@@ -230,33 +195,45 @@
     html, body { margin: 0; min-height: 100%; background: transparent; }
     body { overflow: hidden; }
     #starcat-refined { min-height: 100vh; }
-    #starcat-refined .sd-window { min-height: 100vh; border: 0; border-radius: 0; background: transparent; overflow: clip; }
-    /* Reserve the native header; only the middle scrolls so the window-corner actions stay visible. */
-    #starcat-refined .sd-page { position: relative; z-index: 1; height: 100vh; display: flex; flex-direction: column; padding: 72px 22px 22px; }
-    #starcat-refined .sd-content { flex: 1; min-height: 0; overflow-y: auto; padding-inline: 12px; }
-    #starcat-refined .sd-content-inner { width: min(1086px, 100%); min-height: 100%; margin-inline: auto; display: flex; flex-direction: column; justify-content: center; padding-block: 16px 24px; }
-    #starcat-refined .sd-heading { margin-top: 0; }
-    /* Text outside the card needs its own surface: the real library behind it can be light or dark. */
-    #starcat-refined .sd-bottom { padding: 8px 12px; border: 1px solid var(--sd-line); border-radius: 10px; background: var(--sd-chrome); color: var(--sd-text); }
-    #starcat-refined .sd-project-info { justify-content: flex-start; }
-    #starcat-refined .sd-description, #starcat-refined .sd-reason { white-space: pre-wrap; }
-    #starcat-refined .sd-peek { max-width: 26%; }
-    #starcat-refined .sd-peek:disabled { opacity: .6; pointer-events: none; }
-    #starcat-refined .sd-button { white-space: normal; text-align: center; }
-    #starcat-refined .sd-progress { flex-wrap: wrap; justify-content: center; }
-    #starcat-refined .sd-progress-track { flex-wrap: wrap; justify-content: center; }
-    /* The button is only a hit target; state colors belong exclusively to its 3px line. */
-    #starcat-refined .sd-progress-track button { appearance: none; display: grid; place-items: center; width: 22px; height: 24px; min-height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; }
-    #starcat-refined .sd-progress-line { display: block; width: 100%; height: 3px; border-radius: 2px; background: var(--sd-line); pointer-events: none; }
+    /* 仅中间区域可滚动。出场时超出卡堆的部分在窗口边界裁剪，不撑开滚动区域。 */
+    #starcat-refined .sd-page { height: 100vh; display: flex; flex-direction: column; padding-top: 72px; }
+    #starcat-refined .sd-content { flex: 1; min-height: 0; overflow-y: auto; }
+    #starcat-refined .sd-content-inner { min-height: 100%; overflow: clip; display: flex; flex-direction: column; justify-content: center; padding-block: calc(40 * var(--sd-unit)) 12px; }
+    #starcat-refined .sd-bottom, #starcat-refined .sd-progress {
+      display: flex; align-items: center; justify-content: center; gap: clamp(8px, 2vw, 20px);
+      color: var(--sd-secondary); font-variant-numeric: tabular-nums; font-weight: 500;
+    }
+    #starcat-refined .sd-bottom { margin-top: calc(72 * var(--sd-unit)); }
+    #starcat-refined .sd-arrow {
+      display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;
+      width: calc(34 * var(--sd-unit)); aspect-ratio: 1; color: var(--sd-text);
+      background: var(--sd-chrome); box-shadow: 0 1px 3px -1px var(--sd-shadow); transition: background 140ms;
+    }
+    #starcat-refined .sd-arrow:hover:not(:disabled) { background: var(--sd-raised); }
+    #starcat-refined .sd-arrow::before {
+      content: ""; width: .55em; height: .55em; border-top: 1.8px solid; border-right: 1.8px solid;
+      transform: translateX(2px) rotate(-135deg);
+    }
+    #starcat-refined .sd-next::before { transform: translateX(-2px) rotate(45deg); }
+    #starcat-refined .sd-next.sd-done::before { width: .35em; height: .68em; transform: translateY(-1px) rotate(135deg); }
+    #starcat-refined .sd-progress-track { display: flex; }
+    #starcat-refined .sd-progress-track button { display: grid; place-items: center; width: clamp(10px, 3.4vw, 17px); height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; }
+    #starcat-refined .sd-progress-line { width: calc(100% - 4px); height: 5px; border-radius: 5px; background: light-dark(#1b1b251c, #ffffff2b); pointer-events: none; transition: background 150ms ease-out; }
     #starcat-refined .sd-progress-track button.sd-viewed .sd-progress-line { background: var(--sd-secondary); opacity: .6; }
+    #starcat-refined .sd-progress-track button:hover .sd-progress-line { background: var(--sd-secondary); }
     #starcat-refined .sd-progress-track button.sd-current .sd-progress-line { background: var(--sd-accent); opacity: 1; }
-    #starcat-refined .sd-preferences { width: 100%; flex-shrink: 0; margin: 0; padding: 8px 12px; border: 1px solid var(--sd-line); border-radius: 10px; background: var(--sd-chrome); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 20px; font-size: calc(12px * var(--sd-scale)); color: var(--sd-text); }
-    #starcat-refined .sd-preferences label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
-    #starcat-refined .sd-preferences input { accent-color: var(--sd-accent); margin-top: 4px; flex: 0 0 auto; }
-    #starcat-refined .sd-preference-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 18px; margin-inline-start: auto; }
+    #starcat-refined .sd-preferences { flex: none; padding: 12px 22px; min-height: 68px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+    #starcat-refined .sd-preferences label { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--sd-secondary); }
+    #starcat-refined .sd-preferences input { accent-color: var(--sd-accent); flex: none; margin: 0; }
+    #starcat-refined .sd-preference-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 7px; margin-inline-start: auto; }
+    #starcat-refined .sd-text-button { padding: 6px 12px; min-height: 34px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--sd-text); font-weight: 500; transition: background 140ms; }
+    #starcat-refined .sd-reason-heading .sd-text-button { margin-inline-start: auto; padding: 0 6px; min-height: 0; font-size: .9em; color: var(--sd-accent); white-space: nowrap; }
+    #starcat-refined .sd-text-button:hover:not(:disabled) { background: var(--sd-line); }
     /* 两种文案共占一个网格单元，按较长翻译预留尺寸，加载切换不挤动底栏。 */
-    #starcat-refined .sd-batch { display: inline-grid; place-items: center; }
-    #starcat-refined .sd-batch span { grid-area: 1 / 1; visibility: hidden; }
+    #starcat-refined .sd-batch { display: inline-grid; place-items: center; gap: 7px; border-color: var(--sd-line); background: var(--sd-chrome); }
+    #starcat-refined .sd-batch svg { grid-area: 1 / 1; width: 1.2em; height: 1.2em; }
+    #starcat-refined .sd-batch[aria-busy="true"] svg { animation: sd-spin 1s linear infinite; }
+    #starcat-refined .sd-batch span { grid-area: 1 / 2; visibility: hidden; }
     #starcat-refined .sd-batch:not([aria-busy="true"]) [data-label="nextBatch"],
     #starcat-refined .sd-batch[aria-busy="true"] [data-label="loading"] { visibility: visible; }
     #starcat-refined .sd-status { width: min(800px, 100%); margin: 12px auto 0; padding: 8px 12px; border-radius: 8px; background: var(--sd-chrome); text-align: center; font-size: calc(13px * var(--sd-scale)); color: var(--sd-text); overflow-wrap: anywhere; }
@@ -264,73 +241,218 @@
     #starcat-refined .sd-empty { width: min(800px, 100%); min-height: 350px; margin-inline: auto; border: 1px solid var(--sd-line); border-radius: 16px; background: var(--sd-chrome); display: grid; place-content: center; justify-items: center; text-align: center; gap: 18px; padding: 28px; }
     #starcat-refined .sd-empty h2 { font-size: calc(17px * var(--sd-scale)); font-weight: 600; }
     #starcat-refined .sd-spinner { width: 22px; height: 22px; border: 2px solid var(--sd-line); border-top-color: var(--sd-accent); border-radius: 50%; animation: sd-spin 1s linear infinite; }
-    #starcat-refined .sd-summary { width: min(800px, 100%); margin: 0 auto; padding: 26px 30px; border: 1px solid var(--sd-line); border-radius: 16px; background: var(--sd-surface); }
-    #starcat-refined .sd-summary-list { display: grid; gap: 6px; margin-bottom: 20px; }
-    #starcat-refined .sd-summary-list button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; text-align: left; border: 0; border-radius: 8px; padding: 8px 12px; background: transparent; color: var(--sd-text); overflow-wrap: anywhere; transition: background 160ms ease-out; }
-    #starcat-refined .sd-summary-list button:nth-child(even) { background: var(--sd-soft); }
-    #starcat-refined .sd-summary-list button:is(:hover, :focus-visible):not(:disabled) { background: var(--sd-line); }
-    #starcat-refined .sd-summary-avatar { position: relative; flex: 0 0 auto; width: calc(32px * var(--sd-scale)); height: calc(32px * var(--sd-scale)); overflow: hidden; border: 1px solid var(--sd-line); border-radius: 50%; background: var(--sd-background); }
-    /* 头像缺失或解码失败时保留同尺寸图形占位，避免列表跳动或退回字母缩写。 */
-    #starcat-refined .sd-summary-avatar::before { content: ""; position: absolute; inset: 0; margin: auto; width: 15px; height: 12px; border: 1px solid var(--sd-secondary); border-radius: 3px; background: linear-gradient(135deg, transparent 50%, var(--sd-secondary) 51% 65%, transparent 66%) center / 11px 9px no-repeat; }
-    #starcat-refined .sd-summary-avatar img { position: relative; display: block; width: 100%; height: 100%; object-fit: cover; background: var(--sd-background); }
-    #starcat-refined .sd-summary-name { min-width: 0; }
-    #starcat-refined .sd-summary-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+    /* 为悬停抬升、阴影和系统滚动条留出空间。小批次也保持卡片宽度，不把单张拉满窗口。 */
+    #starcat-refined .sd-summary {
+      width: min(100% - clamp(48px, 7vw, 110px), var(--sd-slots, 4) * 268 * var(--sd-unit));
+      margin-inline: auto; padding-block: 12px;
+    }
+    #starcat-refined .sd-wall {
+      --sd-gap: clamp(12px, 1.35vw, 18px);
+      --sd-column: max(calc(182 * var(--sd-unit)), 25% - .75 * var(--sd-gap));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--sd-column)), 1fr));
+      gap: var(--sd-gap); position: relative; isolation: isolate;
+    }
+    #starcat-refined .sd-tile {
+      --sd-avatar: 36px;
+      position: relative; display: block; min-width: 0; height: calc(166 * var(--sd-unit));
+      padding: 0; background: transparent; color: var(--sd-text); border: 0; border-radius: 15px;
+      text-align: left; -webkit-user-select: none; user-select: none;
+    }
+    #starcat-refined .sd-tile:disabled { opacity: 1; }
+    #starcat-refined .sd-lift, #starcat-refined .sd-flip, #starcat-refined .sd-mini, #starcat-refined .sd-back {
+      position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    }
+    /* 位移、鼠标倾斜、正反面翻转分层，避免同一 transform 相互覆盖。 */
+    #starcat-refined .sd-lift { transition: transform 170ms ease-out; }
+    #starcat-refined .sd-wall:is(.sd-dealing, [aria-busy="true"]) .sd-lift { perspective: 950px; }
+    #starcat-refined .sd-wall:is(.sd-dealing, [aria-busy="true"]) .sd-flip { transform-style: preserve-3d; }
+    #starcat-refined .sd-mini, #starcat-refined .sd-back {
+      overflow: hidden; border: 1px solid var(--sd-edge); backface-visibility: hidden;
+      box-shadow: 0 9px 24px -9px var(--sd-shadow), 0 2px 4px -2px var(--sd-shadow);
+    }
+    #starcat-refined .sd-mini {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: calc(40 * var(--sd-unit)) 1fr auto;
+      padding: calc(16 * var(--sd-unit)); gap: calc(11 * var(--sd-unit)) calc(9 * var(--sd-unit));
+      background: radial-gradient(circle at calc(100% - 34 * var(--sd-unit)) 18%, var(--sd-halo, transparent), transparent 55%),
+                  linear-gradient(140deg, var(--sd-raised), var(--sd-surface));
+      transition: box-shadow 160ms, border-color 160ms;
+    }
+    #starcat-refined .sd-mini .sd-cover { align-self: center; box-shadow: 0 0 0 1.5px #ffffffab, 0 1px 5px var(--sd-shadow); }
+    #starcat-refined .sd-mini .sd-project-info { display: grid; line-height: 1.35; gap: 2px; }
+    #starcat-refined .sd-mini .sd-owner { font-size: calc(12 * var(--sd-unit)); }
+    #starcat-refined .sd-mini-name { font-size: calc(16 * var(--sd-unit)); font-weight: 650; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #starcat-refined .sd-mini-description {
+      grid-column: 1 / -1; align-self: start; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden; overflow-wrap: anywhere; font-size: calc(13 * var(--sd-unit)); line-height: 1.48; color: var(--sd-secondary);
+    }
+    #starcat-refined .sd-mini .sd-metrics { gap: 8px; font-size: calc(12 * var(--sd-unit)); }
+    #starcat-refined .sd-mini .sd-stars { margin-inline-start: auto; }
+    #starcat-refined .sd-mini .sd-stars svg { color: var(--sd-accent); }
+    #starcat-refined .sd-mini::before {
+      content: ""; position: absolute; inset: 0; opacity: 0; transition: opacity 160ms;
+      background: radial-gradient(ellipse at var(--sd-mx, 75%) var(--sd-my, 25%), light-dark(#ffffffcc, #ffffff23), transparent 58%),
+                  radial-gradient(circle at 87% 18%, var(--sd-halo, transparent), transparent 50%);
+    }
+    #starcat-refined .sd-mini > * { position: relative; min-width: 0; }
+    #starcat-refined .sd-wall:not(.sd-dealing) .sd-tile:is(:hover, :focus-visible):enabled { z-index: 2; }
+    #starcat-refined .sd-wall:not(.sd-dealing) .sd-tile:is(:hover, :focus-visible):enabled .sd-mini {
+      border-color: color-mix(in srgb, var(--sd-accent) 52%, var(--sd-edge));
+      box-shadow: 0 18px 32px -10px var(--sd-shadow), 0 2px 6px var(--sd-shadow);
+    }
+    #starcat-refined .sd-wall:not(.sd-dealing) .sd-tile:is(:hover, :focus-visible):enabled .sd-mini::before { opacity: 1; }
+    @media (prefers-reduced-motion: no-preference) {
+      #starcat-refined:not(.sd-reduced) .sd-wall:not(.sd-dealing) .sd-tile:hover:enabled .sd-lift {
+        transform: perspective(900px) translateY(-6px) rotateX(var(--sd-rx, 0deg)) rotateY(var(--sd-ry, 0deg)) scale(1.04);
+      }
+    }
+    /* WebKit 会把背面和移出卡面的光带计入滚动范围，落稳后只保留正面参与布局。 */
+    #starcat-refined .sd-wall:not(.sd-dealing)[aria-busy="false"] .sd-back { display: none; }
+    #starcat-refined .sd-back {
+      transform: rotateY(180deg);
+      background:
+        radial-gradient(ellipse at 50% 44%, light-dark(#ffffffed, #7895bb38), transparent 65%),
+        repeating-linear-gradient(45deg, var(--sd-soft) 0 1px, transparent 1px 12px),
+        repeating-linear-gradient(-45deg, var(--sd-soft) 0 1px, transparent 1px 12px),
+        linear-gradient(140deg, light-dark(#f9fafc, #363e50), light-dark(#cdd6e3, #1a1e29));
+    }
+    #starcat-refined .sd-back::before {
+      content: ""; position: absolute; inset: 7px; border: 1px solid var(--sd-edge); border-radius: 10px;
+      background: var(--sd-mark, none) center / calc(46 * var(--sd-unit)) auto no-repeat;
+    }
+    #starcat-refined .sd-wall[aria-busy="true"] .sd-back::after, #starcat-refined .sd-dealing .sd-mini::after {
+      content: ""; position: absolute; inset: -40%; transform: translateX(-100%);
+      background: linear-gradient(112deg, transparent 38%, light-dark(#ffffffbe, #fff9e748) 49%, transparent 61%);
+    }
+    #starcat-refined .sd-wall[aria-busy="true"] .sd-flip { transform: rotateY(180deg); transition: transform 220ms ease-out; }
+    #starcat-refined .sd-wall[aria-busy="true"] .sd-back::after { animation: sd-wall-sweep 1.85s linear var(--sd-delay) infinite; }
+    @keyframes sd-wall-sweep { from { transform: translateX(-100%); } 50%, to { transform: translateX(100%); } }
+    /* 贝塞尔的横轴匀速，纵轴与原 ease(t) = 3t² - 2t³ 相同。仅在发牌期间由 WebKit 驱动。 */
+    #starcat-refined .sd-dealing .sd-flip {
+      animation: sd-deal-flip 215ms cubic-bezier(.33333333, 0, .66666667, 1) var(--sd-flip-at) both;
+    }
+    #starcat-refined .sd-dealing .sd-mini::after {
+      animation: sd-deal-sheen 168ms linear calc(var(--sd-flip-at) + 107ms) both;
+    }
+    @keyframes sd-deal-flip { from { transform: rotateY(180deg); } to { transform: rotateY(0deg); } }
+    @keyframes sd-deal-sheen { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+    #starcat-refined .sd-summary-actions { display: flex; justify-content: flex-end; margin-top: 22px; }
+    #starcat-refined .sd-summary-actions .sd-button { background: var(--sd-chrome); }
+    #starcat-refined .sd-returning { position: fixed; z-index: 8; margin: 0; pointer-events: none; }
+    #starcat-refined .sd-returning .sd-summary-actions { visibility: hidden; }
     #starcat-refined button { cursor: pointer; }
     #starcat-refined button:focus-visible { outline: 2px solid var(--sd-accent); outline-offset: 3px; }
     #starcat-refined.sd-reduced *, #starcat-refined.sd-reduced *::before, #starcat-refined.sd-reduced *::after { animation: none !important; transition: none !important; }
     #starcat-refined.sd-reduced .sd-tilt { transform: none !important; }
     @keyframes sd-spin { to { transform: rotate(360deg); } }
-    @media (max-width: 620px) {
-      #starcat-refined .sd-stage, #starcat-refined .sd-heading, #starcat-refined .sd-bottom { width: 100%; }
+    @media (max-width: 720px) {
+      #starcat-refined .sd-stage { width: min(calc(680 * var(--sd-unit)), 100% - 48px); }
+      #starcat-refined .sd-bottom { margin-top: calc(60 * var(--sd-unit)); }
+      #starcat-refined .sd-preferences { padding-inline: 12px; }
+    }
+    @media (max-width: 480px) {
+      #starcat-refined .sd-stage { width: calc(100% - 36px); }
+      #starcat-refined .sd-bottom { margin-top: calc(45 * var(--sd-unit)); }
+      #starcat-refined .sd-progress-track button { width: 3vw; }
+    }
+    @media (max-height: 660px) {
+      #starcat-refined .sd-content-inner { padding-block: 28px 8px; }
+      #starcat-refined .sd-bottom { margin-top: calc(56 * var(--sd-unit)); }
+      #starcat-refined .sd-preferences { min-height: 52px; padding-block: 6px; }
     }
 </style></head>
-<body><div id="starcat-refined"><div class="sd-window"><main class="sd-page" aria-busy="true">
+<body><div id="starcat-refined"><main class="sd-page" aria-busy="true">
   <div class="sd-content"><div class="sd-content-inner">
-  <div class="sd-heading"><h1 id="daily-title" data-label="title"></h1><p data-label="subtitle"></p></div>
-  <div class="sd-stage" hidden>
-    <button type="button" class="sd-peek sd-peek-left" data-action="previous"></button>
-    <div class="sd-main"><div class="sd-tilt"><article class="sd-card" aria-labelledby="project-name">
+  <div class="sd-stage" aria-live="polite" hidden></div>
+  <template id="sd-face">
+    <div class="sd-layer"><div class="sd-tilt"><article class="sd-card">
       <div class="sd-card-top">
         <div class="sd-cover" aria-hidden="true"><span class="sd-cover-placeholder"></span></div>
-        <div class="sd-project-info"><div class="sd-owner"><span class="sd-avatar" data-field="avatar" aria-hidden="true"></span><span data-field="owner"></span></div>
-          <h2 class="sd-project-name" id="project-name"><span data-field="owner-path"></span><span data-field="repo"></span></h2>
+        <div class="sd-project-info">
+          <h2 class="sd-project-name" data-field="repo"></h2>
+          <div class="sd-owner" data-field="owner"></div>
+        </div>
           <p class="sd-description" data-field="description"></p>
           <div class="sd-metrics">
             <span class="sd-metric sd-language"><span data-field="language"></span></span>
             <span class="sd-metric sd-stars"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span data-field="stars"></span></span>
             <span class="sd-metric sd-forks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="4" r="2"/><circle cx="18" cy="4" r="2"/><circle cx="12" cy="20" r="2"/><path d="M6 6v3a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V6M12 12v6"/></svg><span data-field="forks"></span></span>
           </div>
-        </div>
       </div>
-      <section class="sd-recommend" aria-labelledby="reason-title"><div class="sd-reason-heading"><h3 id="reason-title" data-label="reasonTitle"></h3><button type="button" class="sd-text-button" data-action="retry" data-label="retry" data-retry-explanation hidden></button></div><p class="sd-reason" data-field="reason"></p></section>
+      <section class="sd-recommend">
+        <div class="sd-reason-heading">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m9 5 2.4 6.6L18 14l-6.6 2.4L9 23l-2.4-6.6L1 14l5.6-2.4ZM18 1v8m-4-4h8"/></svg>
+          <h3 data-field="reasonTitle"></h3>
+          <button type="button" class="sd-text-button" data-action="retry" data-label="retry" data-retry-explanation hidden></button>
+        </div>
+        <p class="sd-reason" data-field="reason"></p>
+      </section>
       <div class="sd-actions">
         <button type="button" class="sd-button sd-star" data-action="star"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span data-label="star"></span></button>
         <button type="button" class="sd-button" data-action="details"><svg viewBox="0 0 128 128" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M64 5.103c-33.347 0-60.388 27.035-60.388 60.388 0 26.682 17.303 49.317 41.297 57.303 3.017.56 4.125-1.31 4.125-2.905 0-1.44-.056-6.197-.082-11.243-16.8 3.653-20.345-7.125-20.345-7.125-2.747-6.98-6.705-8.836-6.705-8.836-5.48-3.748.413-3.67.413-3.67 6.063.425 9.257 6.223 9.257 6.223 5.386 9.23 14.127 6.562 17.573 5.02.542-3.903 2.107-6.568 3.834-8.076-13.413-1.525-27.514-6.704-27.514-29.843 0-6.593 2.36-11.98 6.223-16.21-.628-1.52-2.695-7.662.584-15.98 0 0 5.07-1.623 16.61 6.19C53.7 35 58.867 34.327 64 34.304c5.13.023 10.3.694 15.127 2.033 11.526-7.813 16.59-6.19 16.59-6.19 3.287 8.317 1.22 14.46.593 15.98 3.872 4.23 6.215 9.617 6.215 16.21 0 23.194-14.127 28.3-27.574 29.796 2.167 1.874 4.097 5.55 4.097 11.183 0 8.08-.07 14.583-.07 16.572 0 1.607 1.088 3.49 4.148 2.897 23.98-7.994 41.263-30.622 41.263-57.294C124.388 32.14 97.35 5.104 64 5.104z"/></svg><span data-label="details"></span></button>
-        <button type="button" class="sd-button sd-dismiss" data-action="dismiss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8ZM3 3l18 18"/></svg></button>
+        <button type="button" class="sd-button sd-dismiss" data-action="dismiss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8ZM3 3l18 18"/></svg><span data-label="dismiss"></span></button>
       </div>
-      <canvas class="sd-star-prism" width="1" height="1" hidden aria-hidden="true"></canvas>
+      <div class="sd-shade" aria-hidden="true"></div>
     </article></div></div>
-    <button type="button" class="sd-peek sd-peek-right" data-action="next"></button>
-  </div>
+  </template>
   <section class="sd-empty" hidden><span class="sd-spinner" aria-hidden="true"></span><h2 data-field="empty"></h2><button class="sd-button" type="button" data-action="retry" data-label="retry"></button></section>
-  <section class="sd-summary" hidden><div class="sd-summary-list"></div><div class="sd-summary-actions"><button class="sd-button" type="button" data-action="close" data-label="done"></button></div></section>
-  <nav class="sd-bottom" aria-labelledby="daily-title" hidden><button type="button" class="sd-text-button" data-action="previous" data-label="previous"></button><div class="sd-progress"><span data-field="progress"></span><div class="sd-progress-track" role="group"></div></div><button type="button" class="sd-text-button sd-next" data-action="next" data-label="next"></button></nav>
+  <template id="sd-mini-face">
+    <button type="button" class="sd-tile">
+      <span class="sd-lift"><span class="sd-flip">
+        <span class="sd-back" aria-hidden="true"></span>
+        <span class="sd-mini">
+          <span class="sd-project-info"><span class="sd-mini-name" data-field="repo"></span><span class="sd-owner" data-field="owner"></span></span>
+          <span class="sd-cover" aria-hidden="true"><span class="sd-cover-placeholder"></span></span>
+          <span class="sd-mini-description" data-field="description"></span>
+          <span class="sd-metrics"></span>
+        </span>
+      </span></span>
+    </button>
+  </template>
+  <section class="sd-summary" hidden>
+    <div class="sd-wall" role="group"></div>
+    <div class="sd-summary-actions"><button class="sd-button" type="button" data-action="close" data-label="done"></button></div>
+  </section>
+  <nav class="sd-bottom" hidden>
+    <button type="button" class="sd-arrow" data-action="previous"></button>
+    <div class="sd-progress"><div class="sd-progress-track" role="group"></div><span data-field="progress"></span></div>
+    <button type="button" class="sd-arrow sd-next" data-action="next"></button>
+  </nav>
   <div class="sd-status" role="status" aria-live="polite" aria-atomic="true"><span data-field="message"></span><button type="button" class="sd-text-button" data-action="retry" data-label="retry" hidden></button></div>
   </div></div>
-  <div class="sd-preferences"><label><input type="checkbox" data-action="autoShow"><span data-label="autoShow"></span></label><div class="sd-preference-actions"><button class="sd-text-button" type="button" data-action="revealAll" data-label="revealAll"></button><button class="sd-text-button sd-batch" type="button" data-action="nextBatch" aria-live="polite"><span data-label="nextBatch"></span><span data-label="loading" aria-hidden="true"></span></button></div></div>
-</main></div></div><script>
+  <div class="sd-preferences">
+    <label><input type="checkbox" data-action="autoShow"><span data-label="autoShow"></span></label>
+    <div class="sd-preference-actions">
+      <button class="sd-text-button" type="button" data-action="revealAll" data-label="revealAll"></button>
+      <button class="sd-text-button sd-batch" type="button" data-action="nextBatch" aria-live="polite">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6m1-12v6h-6"/></svg>
+        <span data-label="nextBatch"></span><span data-label="loading" aria-hidden="true"></span>
+      </button>
+    </div>
+  </div>
+</main></div><script>
 (() => {
   "use strict";
   const root = document.getElementById("starcat-refined");
   const q = selector => root.querySelector(selector);
   const field = name => q(`[data-field="${name}"]`);
-  const main = q(".sd-main"), card = q(".sd-card"), tilt = q(".sd-tilt");
-  const content = q(".sd-content");
-  const starButton = q('[data-action="star"]'), starPrism = q(".sd-star-prism");
+  const stage = q(".sd-stage"), content = q(".sd-content"), face = q("#sd-face").content.firstElementChild;
+  const wallPanel = q(".sd-summary"), wall = q(".sd-wall"), tileFace = q("#sd-mini-face").content.firstElementChild;
+  tileFace.querySelector(".sd-metrics").append(face.querySelector(".sd-language").cloneNode(true), face.querySelector(".sd-stars").cloneNode(true));
+  // 同一批最多十个项目。离场节点脱离布局，保留已解码的图片和排版，换批时整批释放。
+  const layers = new Map(), wallTiles = new Map(), halos = new Map();
+  const bindings = new WeakMap(), surfaces = new WeakMap();
+  let renderedContext = null;
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 12;
+  const measure = sample.getContext("2d", { willReadFrequently: true });
+  measure.font = '700 31px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif';
+  let card, tilt, starButton;
   const listeners = new AbortController();
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  let snapshot = null, currentID = null, summary = false, moving = false, destroyed = false;
-  let navigationRevision = 0, pointerFrame = 0, presentationFrame = 0, presented = "";
+  let snapshot = null, currentID = null, summary = false, destroyed = false;
+  let motion = null, drag = null, dismissID = null, requestedBatch = false;
+  let pointerFrame = 0, presentationFrame = 0, presented = "";
   let starRequest = null, starRevision = 0;
   let compactNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
   let plainNumber = new Intl.NumberFormat("en");
@@ -338,8 +460,11 @@
   const active = () => snapshot?.items[index()];
   // 翻页只做内部防重入；控件的 disabled 仅跟随业务忙碌，避免整页在动画首尾反复置灰。
   const controlsBusy = () => Boolean(snapshot?.busy || starRequest);
-  const busy = () => moving || controlsBusy();
-  const canAnimate = () => !snapshot?.reduceMotion && !reduceMotion.matches && typeof main.animate === "function";
+  const busy = () => Boolean(motion || drag || controlsBusy());
+  const canAnimate = () => !snapshot?.reduceMotion && !reduceMotion.matches;
+  const clamp = value => Math.max(0, Math.min(1, value));
+  const mix = (from, to, amount) => from + (to - from) * amount;
+  const ease = value => { const amount = clamp(value); return amount * amount * (3 - 2 * amount); };
 
   // Native validates context and IDs again. Sending an action never mutates the business snapshot.
   function send(type, extra = {}) {
@@ -350,15 +475,29 @@
   }
   function identity(item) {
     const separator = item.fullName.indexOf("/");
-    const owner = item.fullName.slice(0, separator), repo = item.fullName.slice(separator + 1);
+    const owner = separator < 0 ? "" : item.fullName.slice(0, separator), repo = item.fullName.slice(separator + 1);
     return { owner, repo };
   }
-  // 两处头像共用原生预加载的图片数据；CSP 禁止远端图片，打开后不再等待网络。
-  function renderCover(item) {
-    const cover = q(".sd-cover"), url = item?.coverImageDataURI || "";
-    if (cover.dataset.url === url) return;
-    field("avatar").style.backgroundImage = url ? `url(${JSON.stringify(url)})` : "";
-    cover.dataset.url = url;
+  // 每张头像只在解码后采一次色。提高彩色像素权重，避免白底、透明边和黑色线稿把柔光染灰。
+  function avatarHalo(image) {
+    measure.clearRect(0, 0, 12, 12);
+    measure.drawImage(image, 0, 0, 12, 12);
+    const pixels = measure.getImageData(0, 0, 12, 12).data;
+    let red = 0, green = 0, blue = 0, total = 0;
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      const [pixelRed, pixelGreen, pixelBlue, alpha] = pixels.subarray(offset, offset + 4);
+      const weight = alpha * (Math.max(pixelRed, pixelGreen, pixelBlue) - Math.min(pixelRed, pixelGreen, pixelBlue));
+      red += pixelRed * weight;
+      green += pixelGreen * weight;
+      blue += pixelBlue * weight;
+      total += weight;
+    }
+    return total ? `rgb(${red / total} ${green / total} ${blue / total} / 28%)` : "transparent";
+  }
+  function renderCover(layer, item) {
+    const cover = layer.querySelector(".sd-cover"), url = item?.coverImageDataURI || "", context = snapshot.context;
+    if (cover.dataset.state && (cover.querySelector("img")?.getAttribute("src") || "") === url) return;
+    layer.style.removeProperty("--sd-halo");
     cover.dataset.state = url ? "loading" : "failed";
     cover.querySelector("img")?.remove();
     if (!url) return;
@@ -369,74 +508,248 @@
     image.referrerPolicy = "no-referrer";
     // 快速翻页后旧图可能才返回；只让仍属于当前封面的图片结束骨架状态。
     const settle = state => {
-      if (!destroyed && image.parentElement === cover) cover.dataset.state = state;
+      if (destroyed || snapshot.context !== context || image.parentElement !== cover || cover.dataset.state !== "loading") return;
+      cover.dataset.state = state;
+      if (state === "ready") {
+        if (!halos.has(url)) halos.set(url, avatarHalo(image));
+        layer.style.setProperty("--sd-halo", halos.get(url));
+      }
     };
-    image.addEventListener("load", () => settle(image.naturalWidth > 0 ? "ready" : "failed"),
-      { once: true, signal: listeners.signal });
-    image.addEventListener("error", () => settle("failed"), { once: true, signal: listeners.signal });
     cover.append(image);
     image.src = url;
-    // 内存缓存已就绪时直接展示，不人为插入一轮骨架。
-    if (image.complete) settle(image.naturalWidth > 0 ? "ready" : "failed");
+    // WebKit 的 load 早于像素解码时，Canvas 可能读到全透明图，不能把它缓存为整批的柔光色。
+    image.decode().then(() => settle("ready"), () => settle("failed"));
   }
   function resetTilt() {
     cancelAnimationFrame(pointerFrame);
     pointerFrame = 0;
+    if (!tilt) return;
+    tilt.classList.remove("sd-tracking");
     tilt.style.setProperty("--sd-rx", "0deg");
     tilt.style.setProperty("--sd-ry", "0deg");
-    card.style.setProperty("--sd-mx", "30%");
-    card.style.setProperty("--sd-my", "10%");
   }
   function stopMotion() {
-    navigationRevision++;
-    main.getAnimations?.().forEach(animation => animation.cancel());
-    moving = false;
+    if (motion) cancelAnimationFrame(motion.frame);
+    motion?.cleanup?.();
+    motion = null;
+    if (drag) releaseCapture();
+    stage.classList.remove("sd-moving");
     resetTilt();
   }
 
   // Wait for the card's painted frame, including the end of a transition, before persisting progress.
   function reportPresentation() {
     cancelAnimationFrame(presentationFrame);
-    if (!active() || moving || summary || destroyed) return;
-    const item = active(), key = `${snapshot.context}|${item.id}`;
+    if (!active() || motion || drag || starRequest?.wave || (summary && snapshot.loading) || destroyed) return;
+    const identity = () => `${snapshot.context}|${summary ? "wall" : currentID}`;
+    const key = identity();
     presentationFrame = requestAnimationFrame(() => {
       presentationFrame = requestAnimationFrame(() => {
-        if (destroyed || document.hidden || moving || summary || key !== `${snapshot?.context}|${active()?.id}`) return;
+        if (destroyed || document.hidden || motion || drag || (summary && snapshot.loading) || key !== identity()) return;
         // Returning to the same card after a batch replacement still needs a new native acknowledgment.
         if (presented !== key) {
           presented = key;
-          send("presented", { id: item.id });
+          if (summary) send("wallPresented");
+          else send("presented", { id: currentID });
         }
       });
     });
   }
-  function updatePreview(side, delta) {
-    const target = snapshot.items[index() + delta];
-    const button = q(`.sd-peek-${side === "previous" ? "left" : "right"}`);
-    button.hidden = !target;
-    button.disabled = controlsBusy() || !target;
-    button.setAttribute("aria-label", target ? `${snapshot.labels[side]}: ${target.fullName}` : "");
-    button.title = target?.fullName || "";
+  // 批次两端不循环、不补假卡。优先露出下一张和上一张，其余层只取同一批次的真实项目。
+  function pile(items = snapshot.items, position = index()) {
+    return [0, 1, -1, 2, -2, 3, -3].map(offset => items[position + offset]).filter(Boolean).slice(0, 4);
+  }
+  // 主卡和卡墙共用原生项目、头像与本地化统计；卡墙不复制推荐理由和业务按钮。
+  function renderProject(layer, item) {
+    const last = bindings.get(layer), previous = last?.item;
+    const { locale, labels } = snapshot;
+    if (previous === item && last.labels === labels && last.locale === locale) return;
+    bindings.set(layer, { item, labels, locale });
+    const value = name => layer.querySelector(`[data-field="${name}"]`);
+    const full = layer.classList.contains("sd-layer");
+    if (previous?.fullName !== item.fullName) {
+      const display = identity(item), title = value("repo");
+      value("owner").textContent = display.owner;
+      title.textContent = display.repo;
+      title.title = item.fullName;
+      if (full) {
+        layer.querySelector(".sd-card").setAttribute("aria-label", item.fullName);
+        title.style.setProperty("--sd-name-width", Math.max(1, measure.measureText(display.repo).width / 31));
+      }
+    }
+    if (!last || previous.description !== item.description || last.labels.noDescription !== labels.noDescription) {
+      value("description").textContent = item.description || labels.noDescription;
+    }
+    if (!last || previous.language !== item.language || previous.languageColor !== item.languageColor) {
+      value("language").textContent = item.language || "";
+      const language = layer.querySelector(".sd-language");
+      language.hidden = !item.language;
+      language.title = item.language || "";
+      language.style.setProperty("--sd-lang", item.languageColor || "");
+    }
+    for (const name of full ? ["stars", "forks"] : ["stars"]) {
+      if (last?.locale === locale && previous[name] === item[name]) continue;
+      const metric = value(name);
+      metric.textContent = compactNumber.format(item[name]);
+      metric.setAttribute("aria-label", `${plainNumber.format(item[name])} ${name === "stars" ? "Stars" : "Forks"}`);
+    }
+    if (!last || previous.coverImageDataURI !== item.coverImageDataURI) renderCover(layer, item);
+    if (full) renderFace(layer, item, last);
+  }
+  // 已读回执只影响进度条；理由和翻译可以独立于项目元数据更新。
+  function renderFace(layer, item, last) {
+    const previous = last?.item, labels = snapshot.labels;
+    if (!last || previous.compactReason !== item.compactReason || previous.reason !== item.reason ||
+        last.labels.reasonTitle !== labels.reasonTitle) {
+      layer.querySelector(".sd-recommend").classList.toggle("sd-general", item.compactReason);
+      const title = layer.querySelector('[data-field="reasonTitle"]');
+      title.textContent = item.compactReason ? labels.reasonTitle : item.reason;
+      title.title = title.textContent;
+    }
+    if (previous?.reasonDetail !== item.reasonDetail) {
+      const reason = layer.querySelector('[data-field="reason"]');
+      reason.textContent = item.reasonDetail;
+      reason.title = item.reasonDetail;
+    }
+    if (!last || previous.canRetryExplanation !== item.canRetryExplanation) {
+      layer.querySelector("[data-retry-explanation]").hidden = !item.canRetryExplanation;
+    }
+    if (last?.labels !== labels) {
+      layer.querySelectorAll("button").forEach(button => {
+        const label = labels[button.dataset.action];
+        if (last && label === last.labels[button.dataset.action]) return;
+        button.title = label;
+        button.setAttribute("aria-label", label);
+        (button.querySelector("[data-label]") || button).textContent = label;
+      });
+    }
+  }
+
+  // 按字符串 ID 复用卡面，进出场共用同一个节点和已解码的头像。后排只能翻页，不能转发业务动作。
+  function syncLayers(items, refresh = true) {
+    for (const [id, layer] of layers) {
+      if (layer.parentNode && !items.some(item => item.id === id)) layer.remove();
+    }
+    items.forEach((item, slot) => {
+      const existing = layers.get(item.id);
+      const layer = existing || document.importNode(face, true);
+      if (!existing) {
+        layer.dataset.id = item.id;
+        layers.set(item.id, layer);
+        surfaces.set(layer, { shade: layer.querySelector(".sd-shade"), actions: layer.querySelector(".sd-actions") });
+      }
+      const attaching = !layer.parentNode;
+      if (attaching || refresh) renderProject(layer, item);
+      if (attaching) {
+        layer.querySelectorAll("button").forEach(button => { button.disabled = controlsBusy(); });
+        stage.append(layer);
+      }
+      layer.classList.toggle("sd-main", slot === 0);
+      layer.setAttribute("aria-hidden", String(slot !== 0));
+      layer.firstElementChild.inert = slot !== 0;
+      layer.title = slot ? item.fullName : "";
+    });
+    const front = layers.get(items[0]?.id);
+    if (front && front !== stage.firstElementChild) stage.prepend(front);
+    tilt = front?.querySelector(".sd-tilt");
+    card = front?.querySelector(".sd-card");
+    starButton = front?.querySelector(".sd-star");
+    starButton?.setAttribute("aria-busy", String(Boolean(starRequest && !starRequest.completed)));
+  }
+
+  function renderProgress(position) {
+    const track = q(".sd-progress-track");
+    if (track.childElementCount !== snapshot.items.length) {
+      track.replaceChildren(...snapshot.items.map(() => {
+        const button = document.createElement("button"), line = document.createElement("span");
+        button.type = "button";
+        line.className = "sd-progress-line";
+        line.setAttribute("aria-hidden", "true");
+        button.append(line);
+        return button;
+      }));
+    }
+    snapshot.items.forEach((item, slot) => {
+      const button = track.children[slot];
+      button.dataset.select = item.id;
+      button.title = item.fullName;
+      button.setAttribute("aria-label", item.fullName);
+      button.setAttribute("aria-current", String(slot === position));
+      button.classList.toggle("sd-viewed", item.revealed);
+      button.classList.toggle("sd-current", slot === position);
+      button.disabled = controlsBusy();
+    });
+    field("progress").textContent = `${String(position + 1).padStart(2, "0")} / ${String(snapshot.items.length).padStart(2, "0")}`;
+    const previous = q('[data-action="previous"]'), next = q(".sd-next"), last = position === snapshot.items.length - 1;
+    previous.disabled = controlsBusy() || position === 0;
+    previous.title = snapshot.labels.previous;
+    next.title = last ? snapshot.labels.done : snapshot.labels.next;
+    next.classList.toggle("sd-done", last);
+    for (const button of [previous, next]) button.setAttribute("aria-label", button.title);
+  }
+  function wallTile(item) {
+    let tile = wallTiles.get(item.id);
+    if (!tile) {
+      // template 所属文档不会启动图片加载，预备卡片必须直接归属当前文档。
+      tile = document.importNode(tileFace, true);
+      tile.dataset.select = item.id;
+      wallTiles.set(item.id, tile);
+    }
+    renderProject(tile, item);
+    return tile;
+  }
+  function renderWall() {
+    const items = snapshot.items;
+    wallPanel.style.setProperty("--sd-slots", Math.min(4, items.length));
+    wall.setAttribute("aria-label", snapshot.loading ? snapshot.labels.loading : snapshot.labels.title);
+    wall.setAttribute("aria-busy", String(snapshot.loading));
+    // 同一批次的已读回执和头像更新不会打断聚焦或重新发牌。
+    const tiles = items.map(wallTile);
+    if (wall.childElementCount !== tiles.length || tiles.some((tile, slot) => wall.children[slot] !== tile)) {
+      wall.replaceChildren(...tiles);
+    }
+    tiles.forEach((tile, slot) => {
+      tile.disabled = controlsBusy() || snapshot.loading;
+      tile.title = snapshot.loading ? "" : items[slot].fullName;
+      tile.setAttribute("aria-hidden", String(snapshot.loading));
+    });
+    if (snapshot.loading) {
+      // 同一条斜向扫光横跨多行，间隔由卡片实测位置决定，不为每张卡启动定时器。
+      const width = wall.clientWidth || 1;
+      const delays = Array.from(wall.children, tile => (tile.offsetLeft + .4 * tile.offsetTop) / width);
+      delays.forEach((delay, slot) => wall.children[slot].style.setProperty("--sd-delay", `${delay * .7 - .25}s`));
+    }
+    reportPresentation();
   }
   function render() {
     if (!snapshot || destroyed) return;
+    // 换批收拢期间仍需旧卡，等新批次实际接管布局再释放，跨账户即使 ID 相同也不复用。
+    if (renderedContext !== snapshot.context && !motion) {
+      renderedContext = snapshot.context;
+      stage.replaceChildren();
+      wall.replaceChildren();
+      layers.clear();
+      wallTiles.clear();
+      halos.clear();
+    }
     root.style.colorScheme = snapshot.dark ? "dark" : "light";
     root.style.setProperty("--sd-scale", String(snapshot.scale));
     root.classList.toggle("sd-reduced", snapshot.reduceMotion);
     document.documentElement.lang = snapshot.locale;
-    q(".sd-page").setAttribute("aria-busy", String(Boolean(snapshot.loading || moving || starRequest)));
-    root.querySelectorAll("[data-label]").forEach(element => {
+    q(".sd-page").setAttribute("aria-busy", String(Boolean(snapshot.loading || motion || starRequest)));
+    root.querySelectorAll(":not(.sd-stage *)[data-label]").forEach(element => {
       element.textContent = snapshot.labels[element.dataset.label] || "";
     });
-    // 图标按钮的本地化语义放在属性上，避免文案刷新覆盖心形斜杠图标。
-    const dismiss = q('[data-action="dismiss"]');
-    dismiss.title = snapshot.labels.dismiss;
-    dismiss.setAttribute("aria-label", snapshot.labels.dismiss);
-    const item = active(), empty = !item;
-    q(".sd-stage").hidden = empty || summary;
-    q(".sd-bottom").hidden = empty || summary;
-    q(".sd-summary").hidden = !summary || empty;
-    q(".sd-empty").hidden = !empty;
+    const empty = !active();
+    // 最后一张退出期间也保留卡堆，原生结束忙碌的快照不能提前露出空态。
+    if (!motion && !drag) {
+      stage.hidden = empty || summary;
+      q(".sd-bottom").hidden = empty || summary;
+      wallPanel.hidden = (!summary || empty) && !wallPanel.classList.contains("sd-returning");
+      q(".sd-empty").hidden = !empty;
+    }
+    q(".sd-bottom").setAttribute("aria-label", snapshot.labels.title);
+    q(".sd-progress-track").setAttribute("aria-label", snapshot.labels.title);
     field("empty").textContent = snapshot.loading ? snapshot.labels.loading : snapshot.emptyMessage;
     q(".sd-empty .sd-spinner").hidden = !snapshot.loading;
     q(".sd-empty [data-action=retry]").hidden = !snapshot.canRetry || snapshot.loading;
@@ -455,199 +768,268 @@
         button.hidden = empty || summary || snapshot.items.every(candidate => candidate.revealed);
       }
     });
-    starButton.setAttribute("aria-busy", String(Boolean(starRequest && !starRequest.completed)));
     const toggle = q("input[data-action=autoShow]");
     toggle.checked = snapshot.showsOnLaunch;
     toggle.disabled = !snapshot.canSetAutoShow || controlsBusy();
     q(".sd-preferences").hidden = !snapshot.canSetAutoShow && !snapshot.canChangeBatch;
-    if (empty) { renderCover(null); return; }
-    if (summary) {
-      q(".sd-summary-list").replaceChildren(...snapshot.items.map(candidate => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.dataset.select = candidate.id;
-        const avatar = document.createElement("span");
-        avatar.className = "sd-summary-avatar";
-        avatar.setAttribute("aria-hidden", "true");
-        if (candidate.coverImageDataURI) {
-          const image = new Image();
-          image.alt = "";
-          image.draggable = false;
-          image.addEventListener("error", () => image.remove(), { once: true });
-          image.src = candidate.coverImageDataURI;
-          avatar.append(image);
-        }
-        const name = document.createElement("span");
-        name.className = "sd-summary-name";
-        name.textContent = candidate.fullName;
-        button.append(avatar, name);
-        button.disabled = controlsBusy();
-        return button;
-      }));
-      return;
-    }
-    const display = identity(item);
-    field("owner").textContent = display.owner;
-    field("owner-path").textContent = `${display.owner} / `;
-    field("repo").textContent = display.repo;
-    renderCover(item);
-    field("description").textContent = item.description || snapshot.labels.noDescription;
-    field("language").textContent = item.language || "";
-    q(".sd-language").hidden = !item.language;
-    q(".sd-language").title = item.language || "";
-    field("stars").textContent = compactNumber.format(item.stars);
-    field("forks").textContent = compactNumber.format(item.forks);
-    field("stars").setAttribute("aria-label", `${plainNumber.format(item.stars)} Stars`);
-    field("forks").setAttribute("aria-label", `${plainNumber.format(item.forks)} Forks`);
-    // Render the explanation once; the subtitle already covers the unspecified fallback.
-    q(".sd-recommend").classList.toggle("sd-general", item.compactReason);
-    q(".sd-recommend").hidden = item.compactReason && item.reasonDetail === snapshot.labels.subtitle;
-    q("#reason-title").textContent = item.compactReason ? snapshot.labels.reasonTitle : item.reason;
-    q("[data-retry-explanation]").hidden = !item.canRetryExplanation;
-    field("reason").textContent = item.reasonDetail;
-    const position = `${String(index() + 1).padStart(2, "0")} / ${String(snapshot.items.length).padStart(2, "0")}`;
-    field("progress").textContent = position;
-    q(".sd-progress-track").setAttribute("aria-label", snapshot.labels.title);
-    q(".sd-progress-track").replaceChildren(...snapshot.items.map(candidate => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.select = candidate.id;
-      button.setAttribute("aria-label", candidate.fullName);
-      const line = document.createElement("span");
-      line.className = "sd-progress-line";
-      line.setAttribute("aria-hidden", "true");
-      button.append(line);
-      if (candidate.revealed) button.classList.add("sd-viewed");
-      if (candidate.id === item.id) {
-        button.classList.add("sd-current");
-        button.setAttribute("aria-current", "true");
-      }
-      button.disabled = controlsBusy();
-      return button;
-    }));
-    root.querySelectorAll('[data-action="previous"]').forEach(button => {
-      button.disabled = controlsBusy() || index() === 0;
-    });
-    q(".sd-next").textContent = index() === snapshot.items.length - 1 ? snapshot.labels.done : snapshot.labels.next;
-    updatePreview("previous", -1);
-    updatePreview("next", 1);
+    // 同批次的已读、理由等更新可以到达动画中途；等落稳后一次性绑定最新卡面。
+    if (motion || drag) return;
+    if (empty || summary) syncLayers([]);
+    if (wallPanel.hidden) wall.replaceChildren();
+    if (empty) return;
+    if (summary) { renderWall(); return; }
+    const items = pile();
+    syncLayers(items);
+    items.forEach((item, slot) => place(layers.get(item.id), rest(slot)));
+    renderProgress(index());
     reportPresentation();
   }
 
-  // 单次加星借用真实卡面的纹理。窄波峰短暂分离 RGB，余光随弧线恢复清晰。
-  const starVertex = `#version 300 es
-    out vec2 uv;
-    void main() {
-      const vec2 vertices[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
-      vec2 position = vertices[gl_VertexID];
-      uv = vec2(position.x + 1.0, 1.0 - position.y) * 0.5;
-      gl_Position = vec4(position, 0.0, 1.0);
-    }`;
-  const starFragment = `#version 300 es
-    precision highp float;
-    uniform sampler2D face;
-    uniform vec2 size, origin;
-    uniform float progress, reach;
-    in vec2 uv;
-    out vec4 color;
-    void main() {
-      vec2 delta = uv * size - origin;
-      delta.x *= 0.78;
-      float distanceFromOrigin = length(delta);
-      vec2 ray = delta / max(distanceFromOrigin, 1.0);
-      float radius = mix(-35.0, reach + 95.0, 1.0 - pow(1.0 - progress, 1.35));
-      float distanceToWave = distanceFromOrigin - radius;
-      float crest = exp(-pow(abs(distanceToWave) / 25.0, 2.0));
-      float wake = exp(-pow(abs(distanceToWave + 31.0) / 43.0, 2.0));
-      vec2 shift = (vec2(ray.x / 0.78, ray.y) * 13.0 + vec2(4.0, -3.0)) * crest / size;
-      vec2 samplePoint = uv - shift * 0.6;
-      vec3 glass = vec3(texture(face, samplePoint - shift * 0.42).r,
-                        texture(face, samplePoint).g,
-                        texture(face, samplePoint + shift * 0.42).b);
-      float hue = atan(ray.y, ray.x) * 2.2 + distanceToWave * 0.026;
-      vec3 spectrum = 0.55 + 0.45 * cos(hue + vec3(0.0, 2.1, 4.2));
-      glass = mix(glass, vec3(0.97), crest * 0.23);
-      glass = mix(glass, spectrum, crest * 0.24 + wake * 0.08);
-      float fade = smoothstep(0.0, 0.09, progress) * (1.0 - smoothstep(0.85, 1.0, progress));
-      color = vec4(glass, clamp(crest + wake * 0.30, 0.0, 1.0) * fade);
-    }`;
+  // 位移以卡宽和卡高为单位。最后一项供进入或离开可见四层的卡片使用。
+  const slots = [
+    { x: 0, y: 0, scale: 1, angle: 0, alpha: 1, blur: 0, z: 60, shade: 0 },
+    { x: .012, y: .034, scale: .972, angle: -7, alpha: 1, blur: 0, z: 40, shade: .38 },
+    { x: -.011, y: .049, scale: .947, angle: 7.5, alpha: 1, blur: 0, z: 30, shade: .48 },
+    { x: .006, y: .108, scale: .919, angle: 2.1, alpha: 1, blur: 0, z: 20, shade: .58 },
+    { x: 0, y: .064, scale: .86, angle: 0, alpha: 0, blur: 0, z: 10, shade: .7 }
+  ];
+  const rest = slot => slots.at(slot);
+  const pivot = .46, turnTime = 410;
 
-  function playStarPrism(request) {
-    if (!request.image?.naturalWidth) return false;
-    const gl = starPrism.getContext("webgl2", { antialias: false, depth: false, premultipliedAlpha: false });
-    if (!gl || gl.isContextLost()) return false;
-    const shaders = [];
-    const program = gl.createProgram(), texture = gl.createTexture();
-    const release = () => {
-      gl.useProgram(null);
-      gl.deleteTexture(texture);
-      gl.deleteProgram(program);
-      starPrism.width = starPrism.height = 1;
-    };
-    try {
-      for (const [type, source] of [[gl.VERTEX_SHADER, starVertex], [gl.FRAGMENT_SHADER, starFragment]]) {
-        const shader = gl.createShader(type);
-        shaders.push(shader);
-        gl.shaderSource(shader, source);
-        gl.compileShader(shader);
-        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
-        gl.attachShader(program, shader);
-      }
-      gl.linkProgram(program);
-      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
-      starPrism.width = request.image.naturalWidth;
-      starPrism.height = request.image.naturalHeight;
-      gl.viewport(0, 0, starPrism.width, starPrism.height);
-      gl.useProgram(program);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      for (const wrap of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) {
-        gl.texParameteri(gl.TEXTURE_2D, wrap, gl.CLAMP_TO_EDGE);
-      }
-      for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) {
-        gl.texParameteri(gl.TEXTURE_2D, filter, gl.LINEAR);
-      }
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, request.image);
-      if (gl.getError() !== gl.NO_ERROR) throw new Error("Cannot use Star card texture");
-      const { width, height } = request.rect, { x, y } = request.origin;
-      gl.uniform2f(gl.getUniformLocation(program, "size"), width, height);
-      gl.uniform2f(gl.getUniformLocation(program, "origin"), x, y);
-      const reach = Math.hypot(Math.max(x, width - x) * 0.78, Math.max(y, height - y));
-      gl.uniform1f(gl.getUniformLocation(program, "reach"), reach);
-      const progressUniform = gl.getUniformLocation(program, "progress");
-      let frame = 0;
-      const started = performance.now();
-      starPrism.hidden = false;
-      request.stopAnimation = () => {
-        cancelAnimationFrame(frame);
-        starPrism.hidden = true;
-        release();
-      };
-      const draw = timestamp => {
-        if (gl.isContextLost() || timestamp - started >= 400) {
-          finishStar(request);
-          return;
-        }
-        gl.uniform1f(progressUniform, Math.max(0, timestamp - started) / 400);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        frame = requestAnimationFrame(draw);
-      };
-      frame = requestAnimationFrame(draw);
-      return true;
-    } catch {
-      release();
-      starPrism.hidden = true;
-      return false;
-    } finally {
-      shaders.forEach(shader => gl.deleteShader(shader));
+  function place(layer, pose) {
+    const surface = surfaces.get(layer), last = surface.pose;
+    if (last === pose) return;
+    surface.pose = pose;
+    const style = layer.style;
+    if (last?.z !== pose.z) style.zIndex = String(pose.z);
+    if (!last || last.x !== pose.x || last.y !== pose.y || last.angle !== pose.angle || last.scale !== pose.scale) {
+      style.transform = `translate3d(${100 * pose.x}%, ${100 * pose.y}%, 0) rotate(${pose.angle}deg) scale(${pose.scale})`;
+    }
+    if (last?.alpha !== pose.alpha) style.opacity = clamp(pose.alpha);
+    if (last?.blur !== pose.blur) style.filter = pose.blur > .025 ? `blur(${pose.blur}px)` : "none";
+    // 遮罩和按钮才依赖深度，避免继承的 CSS 变量使整棵卡片子树逐帧重新计算样式。
+    if (last?.shade !== pose.shade) {
+      const shade = clamp(pose.shade);
+      surface.shade.style.opacity = shade;
+      surface.actions.style.opacity = clamp(1 - shade * 2.65);
     }
   }
+  function blend(from, to, amount) {
+    const pose = {};
+    for (const key of Object.keys(from)) pose[key] = mix(from[key], to[key], amount);
+    return pose;
+  }
+  // 旧卡到达侧边才切换层级。拖动最多走到转折点前一帧，松手前始终能沿原路返回。
+  function poseAt(start, end, progress, mode, distance) {
+    const from = rest(start), to = rest(end);
+    if (mode === "deal") {
+      const amount = clamp((progress - .045 * end) / .83);
+      return blend({ ...to, x: 0, y: .09, scale: .925, angle: 0, alpha: 0 }, to,
+        1 - (1 - amount) ** 3 * Math.cos(4.6 * amount));
+    }
+    if (mode === "gather") {
+      return blend(from, { ...from, x: 0, y: .07, scale: .88, angle: 0, alpha: 0 }, ease(progress));
+    }
+    if (mode === "fold") {
+      const pose = blend(from, { ...from, x: 0, y: 0, scale: .36, angle: 0, blur: 1.4 }, ease(progress));
+      pose.alpha = 1 - ease((progress - .64) / .36);
+      return pose;
+    }
+    if (start === 0 && mode === "dismiss") {
+      const pose = blend(from, { ...from, y: 1.16, angle: -7, scale: .79, blur: 2 }, progress ** 1.65);
+      pose.alpha = 1 - ease((progress - .34) / .63);
+      return pose;
+    }
+    if (start === 0) {
+      const side = { x: distance, y: .038, scale: .49, angle: Math.sign(distance) * 8.5,
+        alpha: 1, blur: 1.85, z: 70, shade: .08 };
+      if (progress < pivot) {
+        const amount = progress / pivot;
+        const pose = blend(from, side, ease(amount));
+        pose.scale = 1 - .51 * amount ** 1.35;
+        pose.blur = 1.85 * ease((amount - .47) / .53);
+        pose.z = side.z;
+        return pose;
+      }
+      const amount = (progress - pivot) / (1 - pivot);
+      const pose = blend(side, to, 1 - (1 - amount) ** 3 * Math.cos(3.5 * amount));
+      pose.angle = mix(side.angle, to.angle, ease(amount * 1.85));
+      pose.z = to.z;
+      return pose;
+    }
+    if (end === 0) {
+      const amount = clamp((progress - .06) / .94);
+      const base = start < 0 ? { ...rest(1), angle: Math.sign(distance) * 5 } : from;
+      const pose = blend(base, to, 1 - (1 - amount) ** 2.5 * Math.cos(3.55 * amount));
+      pose.z = 55;
+      pose.scale += .01 * Math.sin(Math.PI * amount);
+      return pose;
+    }
+    const pose = blend(from, to, ease((progress - .08) / .87));
+    pose.z = progress < pivot ? from.z : to.z;
+    return pose;
+  }
 
-  // 暂存的只是出场卡面。原生数据已更新，任何迟到的动画或纹理都不能跨账号、批次或重试回填。
+  // 在起步时绑定前后两组项目。逐帧只写变换，不读布局、不重建卡面或解码图片。
+  function prepareMotion(before, after, mode, distance = 0) {
+    resetTilt();
+    stage.classList.add("sd-moving");
+    const items = [...new Map([...before, ...after].map(item => [item.id, item])).values()];
+    syncLayers(items, false);
+    const entries = items.map(item => ({
+      layer: layers.get(item.id),
+      start: before.findIndex(candidate => candidate.id === item.id),
+      end: after.findIndex(candidate => candidate.id === item.id)
+    }));
+    return progress => {
+      for (const { layer, start, end } of entries) place(layer, poseAt(start, end, progress, mode, distance));
+    };
+  }
+
+  // 新批次、账号切换或关闭会撤销当前帧，迟到的回调不能再提交上一张卡的进度。
+  function animate(duration, draw, finish = render, cleanup = null) {
+    const started = performance.now();
+    const animation = { finish, cleanup };
+    motion = animation;
+    q(".sd-page").setAttribute("aria-busy", "true");
+    const frame = now => {
+      if (motion !== animation) return;
+      const amount = canAnimate() && !document.hidden ? clamp((now - started) / duration) : 1;
+      draw(amount);
+      if (amount < 1) animation.frame = requestAnimationFrame(frame);
+      else {
+        stopMotion();
+        finish();
+      }
+    };
+    frame(started);
+  }
+
+  const center = rect => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+
+  function openWall() {
+    const origin = center(stage.getBoundingClientRect());
+    const show = () => {
+      summary = true;
+      content.scrollTop = 0;
+      dealWall(origin);
+    };
+    if (!canAnimate() || document.hidden) { show(); return; }
+    const fold = prepareMotion(pile(), [], "fold");
+    // 折叠时分帧准备脱离文档的小卡，避免发牌首帧集中创建节点和解码头像。
+    let prepared = 0;
+    animate(120, progress => {
+      fold(progress);
+      const count = Math.ceil(progress * snapshot.items.length);
+      while (prepared < count) wallTile(snapshot.items[prepared++]);
+    }, show);
+  }
+
+  // 从卡堆展开时按真实落点发牌。原地换批等待时卡背已经排好，只翻面，不再飞回中央。
+  function dealWall(origin = null) {
+    render();
+    if (snapshot.loading || !canAnimate() || document.hidden || !wall.childElementCount) return;
+    const tiles = Array.from(wall.children);
+    const interval = Math.min(40, 300 / Math.max(1, tiles.length - 1));
+    const duration = (origin ? 380 : 275) + interval * (tiles.length - 1);
+    const flights = tiles.map((tile, slot) => {
+      const target = center(tile.getBoundingClientRect());
+      return { tile, delay: slot * interval, dx: origin ? origin.x - target.x : 0, dy: origin ? origin.y - target.y : 0 };
+    });
+    // 先读完全部落点再写延时。原地换批只翻面和扫光，不需要逐帧重写落点。
+    for (const { tile, delay } of flights) {
+      tile.style.setProperty("--sd-flip-at", `${delay + (origin ? 105 : 0)}ms`);
+    }
+    wall.classList.add("sd-dealing");
+    wall.inert = true;
+    animate(duration, progress => {
+      if (!origin) return;
+      for (const entry of flights) {
+        const { tile, delay, dx, dy } = entry;
+        const elapsed = progress * duration - delay;
+        const flight = clamp(elapsed / 310);
+        if (flight === entry.flight) continue;
+        entry.flight = flight;
+        const remaining = (1 - flight) ** 2 * Math.cos(flight * 3.6);
+        const arc = Math.sin(Math.PI * flight);
+        const scale = 1 - .22 * remaining + .035 * arc;
+        tile.style.transform = `translate3d(${dx * remaining}px, ${dy * remaining - 32 * arc}px, 0) rotate(${-Math.sign(dx) * (7 * remaining + 5 * arc)}deg) scale(${scale})`;
+        tile.style.filter = flight > 0 && flight < 1 ? `blur(${1.4 * arc}px)` : "none";
+      }
+    }, render, () => {
+      wall.classList.remove("sd-dealing");
+      wall.inert = false;
+      for (const tile of tiles) {
+        tile.style.removeProperty("transform");
+        tile.style.removeProperty("filter");
+        tile.style.removeProperty("--sd-flip-at");
+      }
+    });
+  }
+
+  // 固定旧卡墙的视口位置，再测量真实主卡。即使墙滚动过或字号变化，也从点中的那张卡开始放大。
+  function returnToDeck(id) {
+    const selected = Array.from(wall.children).find(tile => tile.dataset.select === id);
+    currentID = id;
+    summary = false;
+    if (!selected || !canAnimate() || document.hidden) {
+      content.scrollTop = 0;
+      render();
+      return;
+    }
+    const panel = wallPanel.getBoundingClientRect();
+    const tiles = Array.from(wall.children, tile => ({ tile, rect: tile.getBoundingClientRect() }));
+    const source = tiles.find(entry => entry.tile === selected).rect, origin = center(source);
+    wallPanel.classList.add("sd-returning");
+    wallPanel.inert = true;
+    Object.assign(wallPanel.style, { left: `${panel.left}px`, top: `${panel.top}px`, width: `${panel.width}px` });
+    selected.style.zIndex = "10";
+    content.scrollTop = 0;
+    render();
+    const target = stage.getBoundingClientRect(), destination = center(target);
+    const navigation = q(".sd-bottom"), ratio = source.width / target.width;
+    const dx = destination.x - origin.x, dy = destination.y - origin.y;
+    const others = tiles.filter(entry => entry.tile !== selected).map(({ tile, rect }) => {
+      const start = center(rect);
+      return { tile, dx: destination.x - start.x, dy: destination.y - start.y };
+    });
+    animate(360, progress => {
+      const travel = 1 - (1 - progress) ** 3, crossfade = ease((progress - .12) / .48);
+      stage.style.transform = `translate3d(${-dx * (1 - travel)}px, ${-dy * (1 - travel)}px, 0) scale(${mix(ratio, 1, travel)})`;
+      stage.style.opacity = crossfade;
+      navigation.style.opacity = ease((progress - .45) / .55);
+      selected.style.transform = `translate3d(${dx * travel}px, ${dy * travel}px, 0) scale(${mix(1, 1 / ratio, travel)})`;
+      selected.style.opacity = 1 - crossfade;
+      const gather = ease(progress / .7);
+      for (const { tile, dx, dy } of others) {
+        tile.style.transform = `translate3d(${dx * gather}px, ${dy * gather}px, 0) scale(${1 - .45 * gather})`;
+        tile.style.opacity = 1 - gather;
+      }
+    }, render, () => {
+      wallPanel.classList.remove("sd-returning");
+      wallPanel.inert = false;
+      wallPanel.removeAttribute("style");
+      wall.replaceChildren();
+      // 缓存仅保留项目内容和头像柔光，不能把上一次放大或悬停姿态带回卡墙。
+      for (const { tile } of tiles) {
+        for (const key of ["transform", "opacity", "z-index", "--sd-rx", "--sd-ry", "--sd-mx", "--sd-my"]) {
+          tile.style.removeProperty(key);
+        }
+      }
+      stage.style.removeProperty("transform");
+      stage.style.removeProperty("opacity");
+      navigation.style.removeProperty("opacity");
+    });
+  }
+
+  // 原生波纹与卡片共用视口坐标；滚动、换批或结束时一起释放离场纹理。
   function finishStar(request, next = request.next || snapshot) {
     if (starRequest !== request) return;
+    if (request.wave) send("endStarWave", { id: request.id, requestID: request.requestID });
     starRequest = null;
-    request.stopAnimation?.();
-    tilt.classList.remove("sd-starring");
+    stage.classList.remove("sd-wave");
+    tilt?.classList.remove("sd-starring");
+    starButton?.classList.remove("sd-starred");
     if (!destroyed) applySnapshot(next);
   }
 
@@ -658,32 +1040,33 @@
       finishStar(request);
       return;
     }
-    try {
-      if (playStarPrism(request)) return;
-    } catch {
-      starPrism.hidden = true;
+    stage.classList.add("sd-wave");
+    starButton.classList.add("sd-starred");
+    const rect = element => {
+      const bounds = element.getBoundingClientRect();
+      return [bounds.x, bounds.y, bounds.width, bounds.height];
+    };
+    request.wave = true;
+    send("starWave", {
+      id: request.id, requestID: request.requestID,
+      card: rect(card), button: rect(starButton), viewport: rect(content),
+      radius: parseFloat(getComputedStyle(card).borderTopLeftRadius)
+    });
+  }
+
+  // SwiftUI 挂好旧卡纹理后才在底下就位下一张，点阵退完再解锁操作并登记阅读。
+  function starWaveChanged(context, id, requestID, playing) {
+    if (!matchesStar(context, id, requestID) || !starRequest.wave) return;
+    if (playing) {
+      applySnapshot(starRequest.next);
+    } else {
+      finishStar(starRequest);
     }
-    const fade = card.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: "ease-out", fill: "forwards" });
-    request.stopAnimation = () => fade.cancel();
-    void fade.finished.then(() => finishStar(request), () => finishStar(request));
   }
 
   function matchesStar(context, id, requestID) {
     return starRequest && starRequest.context === context && starRequest.id === id &&
       starRequest.requestID === requestID;
-  }
-
-  async function prepareStarImage(context, id, requestID, source) {
-    if (!matchesStar(context, id, requestID) || starRequest.completed || !starRequest.rect) return;
-    const request = starRequest;
-    const image = new Image();
-    image.src = source;
-    try {
-      await image.decode();
-      if (starRequest === request && !request.completed && request.rect) request.image = image;
-    } catch {
-      // 纹理解码失败时沿用淡化交接。
-    }
   }
 
   function rejectStar(context, id, requestID) {
@@ -693,36 +1076,15 @@
   function startStar(item) {
     const requestID = String(++starRevision);
     starRequest = { context: snapshot.context, id: item.id, requestID };
-    const cardRect = canAnimate() ? measureStarCard(starRequest) : undefined;
-    send("star", { id: item.id, requestID, cardRect });
+    resetTilt();
+    tilt.classList.add("sd-starring");
+    send("star", { id: item.id, requestID });
     render();
   }
 
-  // 窄窗口可能只显示卡片的一段。只截图可见内侧，再将纹理对回同一位置。
-  function measureStarCard(request) {
-    resetTilt();
-    tilt.classList.add("sd-starring");
-    const face = card.getBoundingClientRect(), visible = content.getBoundingClientRect();
-    const x = Math.ceil(Math.max(face.left + card.clientLeft, visible.left));
-    const y = Math.ceil(Math.max(face.top + card.clientTop, visible.top));
-    const width = Math.floor(Math.min(face.left + card.clientLeft + card.clientWidth, visible.right)) - x;
-    const height = Math.floor(Math.min(face.top + card.clientTop + card.clientHeight, visible.bottom)) - y;
-    if (width <= 0 || height <= 0) return undefined;
-    const button = starButton.getBoundingClientRect();
-    request.origin = {
-      x: Math.min(width, Math.max(0, button.left + button.width / 2 - x)),
-      y: Math.min(height, Math.max(0, button.top + button.height / 2 - y)),
-    };
-    request.rect = { x, y, width, height };
-    Object.assign(starPrism.style, {
-      left: `${x - face.left - card.clientLeft}px`, top: `${y - face.top - card.clientTop}px`,
-      width: `${width}px`, height: `${height}px`,
-    });
-    return request.rect;
-  }
-
-  function update(next) {
+  function update(next, cardBackIcon) {
     if (destroyed) return;
+    if (cardBackIcon) root.style.setProperty("--sd-mark", `url(${JSON.stringify(cardBackIcon)})`);
     const request = starRequest;
     if (!request) {
       applySnapshot(next);
@@ -747,87 +1109,124 @@
     }
   }
 
-  // A failed native refresh leaves context unchanged, keeping the current card and reading position.
+  // 只在原生确实换批或移除当前候选后播放出场。刷新失败时保留原位置，跨账号或数据库不展示旧卡。
   function applySnapshot(next) {
     const old = snapshot;
     const changed = !old || old.context !== next.context;
-    const itemsChanged = changed || old.items.map(item => item.id).join(",") !== next.items.map(item => item.id).join(",");
+    const itemsChanged = changed || old.items.length !== next.items.length ||
+      old.items.some((item, slot) => item.id !== next.items[slot].id);
     const oldIndex = Math.max(0, index());
-    if (itemsChanged || next.reduceMotion) stopMotion();
+    const replacing = (requestedBatch || (summary && old?.loading)) && changed && next.items.length &&
+      old.context.split("|", 2).join("|") === next.context.split("|", 2).join("|");
+    const dismissing = !changed && dismissID && dismissID === currentID && !next.items.some(item => item.id === dismissID);
+    const before = (replacing || dismissing) && !summary ? pile() : [];
+    if (changed || !next.busy) {
+      requestedBatch = false;
+      dismissID = null;
+    }
+    if (itemsChanged || (drag && (next.busy || next.reduceMotion || old.scale !== next.scale))) stopMotion();
     snapshot = next;
     if (changed) {
       currentID = (next.items.find(item => !item.revealed) || next.items[0])?.id ?? null;
-      summary = false;
+      summary = Boolean(summary && replacing);
+      content.scrollTop = 0;
     } else if (!next.items.some(item => item.id === currentID)) {
       currentID = next.items[Math.min(oldIndex, next.items.length - 1)]?.id ?? null;
     }
     if (itemsChanged) presented = "";
-    try {
-      compactNumber = new Intl.NumberFormat(next.locale, { notation: "compact", maximumFractionDigits: 1 });
-      plainNumber = new Intl.NumberFormat(next.locale);
-    } catch {
-      compactNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
-      plainNumber = new Intl.NumberFormat("en");
-    }
-    render();
-  }
-  async function go(direction, targetID = null) {
-    if (!snapshot || busy()) return;
-    const target = targetID ? snapshot.items.find(candidate => candidate.id === targetID)
-      : snapshot.items[index() + direction];
-    if (!target) {
-      if (direction > 0) { summary = true; render(); }
-      return;
-    }
-    if (target.id === currentID && !summary) return;
-    const revision = ++navigationRevision, context = snapshot.context;
-    moving = true;
-    resetTilt();
-    render();
-    try {
-      if (canAnimate()) await main.animate([
-        { opacity: 1, transform: "translateX(0) rotateY(0deg) scale(1)" },
-        { opacity: 0, transform: `translateX(${-direction * 45}px) rotateY(${-direction * 8}deg) scale(.97)` }
-      ], { duration: 170, easing: "ease-in", fill: "forwards" }).finished;
-      if (destroyed || revision !== navigationRevision || snapshot.context !== context) return;
-      currentID = target.id;
-      summary = false;
-      render();
-      main.getAnimations?.().forEach(animation => animation.cancel());
-      if (canAnimate()) await main.animate([
-        { opacity: 0, transform: `translateX(${direction * 48}px) rotateY(${direction * 9}deg) scale(.97)` },
-        { opacity: 1, transform: "translateX(0) rotateY(0deg) scale(1)" }
-      ], { duration: 440, easing: "cubic-bezier(.22,1,.36,1)" }).finished;
-    } catch {
-      // Reduced motion, closing or a new native batch may cancel a decorative transition.
-    } finally {
-      if (revision === navigationRevision && !destroyed) {
-        main.getAnimations?.().forEach(animation => animation.cancel());
-        moving = false;
-        render();
+    if (old?.locale !== next.locale) {
+      try {
+        compactNumber = new Intl.NumberFormat(next.locale, { notation: "compact", maximumFractionDigits: 1 });
+        plainNumber = new Intl.NumberFormat(next.locale);
+      } catch {
+        compactNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+        plainNumber = new Intl.NumberFormat("en");
       }
     }
+    if (motion && (next.reduceMotion || (motion.cleanup && old.scale !== next.scale))) {
+      finishMotion();
+    } else if (summary && !next.loading && (changed || old.loading)) {
+      dealWall();
+    } else if (dismissing && before.length && canAnimate() && !document.hidden) {
+      animate(335, prepareMotion(before, pile(), "dismiss"));
+    } else if (replacing && before.length && canAnimate() && !document.hidden) {
+      animate(170, prepareMotion(before, [], "gather"), deal);
+    } else if ((replacing || !old?.items.length) && active() && !summary) {
+      deal();
+    } else {
+      render();
+    }
+  }
+  function deal() {
+    render();
+    if (canAnimate() && !document.hidden) animate(330, prepareMotion([], pile(), "deal"));
+  }
+  function finishMotion() {
+    const finish = motion?.finish;
+    stopMotion();
+    if (finish) finish();
+    else render();
+  }
+
+  const travel = width => Math.min(.65, Math.max(.39, innerWidth * .5 / width - .29));
+  function go(direction, targetID = null, gesture = null, returning = false) {
+    if (!snapshot || busy()) return;
+    const position = targetID ? snapshot.items.findIndex(item => item.id === targetID) : index() + direction;
+    const target = snapshot.items[position];
+    if (!target) {
+      if (!targetID && direction > 0 && !summary && active()) openWall();
+      return;
+    }
+    if (summary) {
+      returnToDeck(target.id);
+      return;
+    }
+    if (target.id === currentID) return;
+    const finish = () => {
+      if (!returning) currentID = target.id;
+      render();
+    };
+    if (!canAnimate() || document.hidden) { stopMotion(); finish(); return; }
+    const draw = gesture?.draw || prepareMotion(pile(), pile(snapshot.items, position), "turn",
+      Math.sign(index() - position) * travel(stage.clientWidth));
+    const start = gesture?.progress || 0;
+    let switched = false;
+    animate(returning ? 190 : turnTime * (1 - start), amount => {
+      const progress = returning ? start * (1 - ease(amount)) : mix(start, 1, amount);
+      draw(progress);
+      if (!switched && progress >= pivot) {
+        renderProgress(position);
+        switched = true;
+      }
+    }, finish);
   }
   function act(type) {
     if (type === "close") { send(type); return; }
     if (!snapshot || busy()) return;
-    if (type === "next" || type === "previous") { void go(type === "next" ? 1 : -1); return; }
+    if (type === "next" || type === "previous") { go(type === "next" ? 1 : -1); return; }
     if (type === "star") {
       if (active() && !summary) startStar(active());
     } else if (type === "details" || type === "dismiss") {
-      if (active()) send(type, { id: active().id });
+      if (!active() || summary) return;
+      if (type === "dismiss") dismissID = currentID;
+      send(type, { id: currentID });
     } else if (type === "revealAll") {
       send(type);
-      summary = true;
-      render();
+      openWall();
     } else if (type === "retry" || type === "nextBatch") {
+      requestedBatch = type === "nextBatch";
       send(type);
     }
   }
   root.addEventListener("click", event => {
+    const layer = event.target.closest(".sd-layer");
+    if (layer && !layer.classList.contains("sd-main")) {
+      if (!event.target.closest("button")) go(0, layer.dataset.id);
+      return;
+    }
     const button = event.target.closest("button");
     if (!button || button.disabled || !root.contains(button)) return;
-    if (button.dataset.select) { void go(1, button.dataset.select); return; }
+    if (button.dataset.select) { go(0, button.dataset.select); return; }
     act(button.dataset.action);
   }, { signal: listeners.signal });
   root.addEventListener("change", event => {
@@ -836,6 +1235,17 @@
       event.target.checked = snapshot.showsOnLaunch;
     }
   }, { signal: listeners.signal });
+  wall.addEventListener("pointermove", event => {
+    const tile = event.target.closest(".sd-tile");
+    if (!tile || busy() || !canAnimate() || event.pointerType !== "mouse") return;
+    const bounds = tile.getBoundingClientRect();
+    const horizontal = clamp((event.clientX - bounds.left) / bounds.width);
+    const vertical = clamp((event.clientY - bounds.top) / bounds.height);
+    tile.style.setProperty("--sd-rx", `${(.5 - vertical) * 7}deg`);
+    tile.style.setProperty("--sd-ry", `${(horizontal - .5) * 9}deg`);
+    tile.style.setProperty("--sd-mx", `${horizontal * 100}%`);
+    tile.style.setProperty("--sd-my", `${vertical * 100}%`);
+  }, { signal: listeners.signal });
   document.addEventListener("keydown", event => {
     if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
@@ -843,41 +1253,122 @@
       : event.key.toLowerCase() === "s" ? "star" : event.key === "Escape" ? "close" : null;
     if (type) { event.preventDefault(); act(type); }
   }, { signal: listeners.signal });
-  card.addEventListener("pointermove", event => {
-    if (!snapshot || snapshot.reduceMotion || busy() || event.pointerType === "touch") return;
-    const rect = card.getBoundingClientRect();
+  // 捕获指针后即使鼠标离开卡堆也能收尾。按钮只响应点击，不因轻微移动触发翻页。
+  stage.addEventListener("pointerdown", event => {
+    if (busy() || !active() || event.button !== 0 || event.target.closest("button") || !card.contains(event.target)) return;
+    resetTilt();
+    if (event.isTrusted) stage.setPointerCapture(event.pointerId);
+    stage.classList.add("sd-grabbing");
+    const width = stage.clientWidth;
+    drag = { id: event.pointerId, origin: event.clientX, width, travel: travel(width),
+      delta: 0, lastTime: performance.now(), speed: 0, progress: 0, direction: 0, frame: 0 };
+  }, { signal: listeners.signal });
+
+  function seekDrag(event) {
+    const delta = event.clientX - drag.origin, distance = Math.abs(delta);
+    if (distance < 3 && !drag.direction) return;
+    const now = performance.now();
+    if (now > drag.lastTime) drag.speed = (delta - drag.delta) / (now - drag.lastTime);
+    // 速度仍按每个指针事件采样，屏幕刷新前只绘制最后一次位移。
+    drag.direction = delta > 0 ? -1 : 1;
+    drag.delta = delta;
+    drag.lastTime = now;
+    if (!drag.frame && canAnimate()) drag.frame = requestAnimationFrame(drawDrag);
+  }
+  function drawDrag() {
+    drag.frame = 0;
+    const { direction, delta } = drag, distance = Math.abs(delta), position = index() + direction;
+    if (drag.drawDirection !== direction) {
+      drag.drawDirection = direction;
+      drag.draw = null;
+      if (snapshot.items[position]) {
+        drag.draw = prepareMotion(pile(), pile(snapshot.items, position), "turn", -direction * drag.travel);
+      } else {
+        const items = pile();
+        syncLayers(items);
+        items.forEach((item, slot) => place(layers.get(item.id), rest(slot)));
+      }
+    }
+    if (!drag.draw) {
+      const front = layers.get(currentID);
+      surfaces.get(front).pose = null;
+      front.style.transform = `translateX(${Math.sign(delta) * Math.min(18, distance * .18)}px)`;
+      return;
+    }
+    // 反解 ease 的位移曲线，让卡片中心跟手，松手后从同一帧接上时间动画。
+    const amount = clamp(distance / (drag.width * drag.travel));
+    drag.progress = Math.min(.45, pivot * (.5 - Math.sin(Math.asin(1 - 2 * amount) / 3)));
+    drag.draw(drag.progress);
+  }
+  function releaseCapture() {
+    const gesture = drag;
+    cancelAnimationFrame(gesture.frame);
+    drag = null;
+    stage.classList.remove("sd-grabbing");
+    if (stage.hasPointerCapture(gesture.id)) stage.releasePointerCapture(gesture.id);
+    return gesture;
+  }
+  function endDrag(event) {
+    if (drag?.id !== event.pointerId) return;
+    // 快速拨动可能在下一帧之前松手，交接给回弹或翻页时必须保留最后一次位移。
+    if (drag.frame) {
+      cancelAnimationFrame(drag.frame);
+      drawDrag();
+    }
+    const gesture = releaseCapture();
+    if (!gesture.direction || !snapshot.items[index() + gesture.direction]) {
+      stage.classList.remove("sd-moving");
+      render();
+      return;
+    }
+    const distance = Math.abs(gesture.delta);
+    const flick = performance.now() - gesture.lastTime < 95 && Math.abs(gesture.speed) > .62 && distance >= 26;
+    const commit = event.type === "pointerup" && (distance > gesture.width * .13 || flick);
+    go(gesture.direction, null, gesture, !commit);
+  }
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    stage.addEventListener(type, endDrag, { signal: listeners.signal });
+  }
+  stage.addEventListener("pointermove", event => {
+    if (drag?.id === event.pointerId) { seekDrag(event); return; }
+    if (!card || !canAnimate() || busy() || event.pointerType === "touch") return;
+    if (!card.contains(event.target)) { resetTilt(); return; }
+    const rect = stage.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+    const horizontal = clamp((event.clientX - rect.left) / rect.width);
+    const vertical = clamp((event.clientY - rect.top) / rect.height);
     cancelAnimationFrame(pointerFrame);
     pointerFrame = requestAnimationFrame(() => {
-      tilt.style.setProperty("--sd-rx", `${(.5 - y) * 2.5}deg`);
-      tilt.style.setProperty("--sd-ry", `${(x - .5) * 4}deg`);
-      card.style.setProperty("--sd-mx", `${x * 100}%`);
-      card.style.setProperty("--sd-my", `${y * 100}%`);
+      if (!tilt) return;
+      tilt.classList.add("sd-tracking");
+      tilt.style.setProperty("--sd-rx", `${(.5 - vertical) * 2.6}deg`);
+      tilt.style.setProperty("--sd-ry", `${(horizontal - .5) * 4}deg`);
+      card.style.setProperty("--sd-mx", `${horizontal * 100}%`);
+      card.style.setProperty("--sd-my", `${vertical * 100}%`);
     });
   }, { signal: listeners.signal });
-  card.addEventListener("pointerleave", resetTilt, { signal: listeners.signal });
+  stage.addEventListener("pointerleave", resetTilt, { signal: listeners.signal });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && starRequest?.completed) finishStar(starRequest);
+    if (document.hidden && (motion || drag)) finishMotion();
     reportPresentation();
   }, { signal: listeners.signal });
   window.addEventListener("resize", () => {
-    if (!starRequest) return;
-    if (starRequest.completed) finishStar(starRequest);
-    else {
-      starRequest.image = null;
-      starRequest.rect = null;
-    }
+    if (drag || motion?.cleanup) finishMotion();
+    if (starRequest?.completed) finishStar(starRequest);
+  }, { signal: listeners.signal });
+  content.addEventListener("scroll", () => {
+    if (starRequest?.wave) finishStar(starRequest);
   }, { signal: listeners.signal });
   reduceMotion.addEventListener("change", () => {
+    if (reduceMotion.matches && (motion || drag)) finishMotion();
     if (reduceMotion.matches && starRequest?.completed) finishStar(starRequest);
   }, { signal: listeners.signal });
   window.addEventListener("error", () => send("error"), { signal: listeners.signal });
   window.starcatDiscovery = {
     update,
-    prepareStarImage,
     rejectStar,
+    starWaveChanged,
     destroy() {
       destroyed = true;
       if (starRequest) finishStar(starRequest);

@@ -28,6 +28,7 @@ struct DailyRecommendationWebSnapshot: Encodable, Equatable {
         let coverImageDataURI: String?
         let description: String
         let language: String?
+        let languageColor: String?
         let stars: Int
         let forks: Int
         let reason: String
@@ -45,6 +46,8 @@ struct DailyRecommendationWebSnapshot: Encodable, Equatable {
             self.coverImageDataURI = coverImageDataURI
             description = item.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             language = item.language?.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 沿用仓库列表的语言圆点配色，避免网页维护第二套语言表。
+            languageColor = language.map { LanguageColor.color(for: $0).toHex() }
             stars = item.stars
             forks = item.forks
             let basis = DailyRecommendationReason(reasons: item.reasons)
@@ -85,7 +88,6 @@ struct DailyRecommendationWebSnapshot: Encodable, Equatable {
     static var localizedLabels: [String: String] {
         let keys = [
             "title": "recommendations.daily.navigationTitle.short",
-            "subtitle": "recommendations.daily.reason",
             "reasonTitle": "recommendations.daily.explanationTitle",
             "noDescription": "recommendations.daily.noDescription",
             "star": "recommendations.daily.star",
@@ -107,6 +109,7 @@ struct DailyRecommendationWebSnapshot: Encodable, Equatable {
 /// 网页只能引用当前原生快照中的 ID，不能提交任意仓库或直接调用业务接口。
 enum DailyRecommendationWebAction: Equatable {
     case presented(Int64)
+    case wallPresented
     case star(Int64, requestID: String, context: String)
     case details(Int64)
     case dismiss(Int64)
@@ -132,6 +135,9 @@ enum DailyRecommendationWebAction: Equatable {
             case "details": self = .details(id)
             default: self = .dismiss(id)
             }
+        case "wallPresented":
+            guard !allowedIDs.isEmpty else { return nil }
+            self = .wallPresented
         case "revealAll": self = .revealAll
         case "nextBatch": self = .nextBatch
         case "retry": self = .retry

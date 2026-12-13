@@ -6,6 +6,12 @@
 #include <SwiftUI/SwiftUI_Metal.h>
 using namespace metal;
 
+constant float colorDotWaveGridSpacing = 3.1;
+
+static float colorDotWaveGrain(float2 grid) {
+    return fract(dot(floor(grid), float2(0.38197, 0.61803)));
+}
+
 static float colorDotWaveRoundedDistance(float2 point, float2 halfSize, float radius) {
     radius = clamp(radius, 0.0, min(halfSize.x, halfSize.y));
     float2 corner = abs(point) - halfSize + radius;
@@ -48,14 +54,12 @@ static half4 colorDotWaveColor(
         * smoothstep(0.10, 0.28, progress)
         * (1.0 - smoothstep(0.69, 1.0, progress));
 
-    const float gridSpacing = 3.1;
-    float2 grid = point / gridSpacing;
-    float2 cell = floor(grid);
-    float grain = fract(dot(cell, float2(0.38197, 0.61803)));
+    float2 grid = point / colorDotWaveGridSpacing;
+    float grain = colorDotWaveGrain(grid);
     float strength = max(crest, max(wake, rim * 0.9));
     float dotRadius = 0.42 + strength * 0.82 + crest * 0.08 + grain * 0.10;
     // 细密的圆角方点保留点与点之间的空隙，波峰压过时仍能看见网格。
-    float2 cellOffset = abs((fract(grid) - 0.5) * gridSpacing);
+    float2 cellOffset = abs((fract(grid) - 0.5) * colorDotWaveGridSpacing);
     float dotDistance = mix(length(cellOffset), max(cellOffset.x, cellOffset.y), 0.72);
     float dots = 1.0 - smoothstep(dotRadius - 0.24, dotRadius + 0.24, dotDistance);
 
@@ -90,9 +94,7 @@ static half4 colorDotWaveColor(
     return colorDotWaveColor(position, size, source, progress, dark, radius, rosePalette);
 }
 
-static float2 colorDotWaveRefractionVector(float2 point, float2 size, float4 source, float progress) {
-    float2 origin = source.xy + source.zw * 0.5;
-    float distance = colorDotWaveDistance(point, size, origin, progress);
+static float2 colorDotWaveRefractionVector(float2 point, float2 origin, float distance, float progress) {
     float strength = colorDotWaveFalloff(distance - 20.0, 62.0) * colorDotWaveSweep(progress);
     float2 ray = (point - origin) / max(length(point - origin), 1.0);
     // 折射略领先点阵波峰。沿横向给不同高度一点相位差，让字形局部弯折后恢复。
@@ -109,15 +111,26 @@ static half4 colorDotWaveSplit(half4 warm, half4 center, half4 cool) {
 }
 
 [[ stitchable ]] half4 starcatColorDotWaveRefraction(
-    float2 position, SwiftUI::Layer layer, float2 layerOrigin, float2 size, float4 source, float progress
+    float2 position, SwiftUI::Layer layer, float2 layerOrigin, float2 size, float4 source, float progress,
+    float revealsBackground
 ) {
-    float2 drift = colorDotWaveRefractionVector(position + layerOrigin, size, source, progress);
+    float2 point = position + layerOrigin;
+    float2 origin = source.xy + source.zw * 0.5;
+    float distance = colorDotWaveDistance(point, size, origin, progress);
+    // 沿同一网格逐粒揭开下一张卡，避免新旧标题在宽波带内长时间重叠。
+    half opacity = 1.0h;
+    if (revealsBackground > 0.5) {
+        float grain = colorDotWaveGrain(point / colorDotWaveGridSpacing);
+        opacity = half(smoothstep(-24.0, -12.0, distance + grain * 40.0));
+        if (opacity == 0.0h) return half4(0.0h);
+    }
+    float2 drift = colorDotWaveRefractionVector(point, origin, distance, progress);
     if (dot(drift, drift) < 0.0001) {
-        return layer.sample(position);
+        return layer.sample(position) * opacity;
     }
     return colorDotWaveSplit(
         layer.sample(position + drift * 8.0),
         layer.sample(position + drift * 2.4),
         layer.sample(position - drift * 3.9)
-    );
+    ) * opacity;
 }

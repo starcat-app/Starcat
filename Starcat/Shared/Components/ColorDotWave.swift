@@ -118,10 +118,11 @@ private struct ColorDotWaveFrame: Sendable {
         )
     }
 
-    func refraction(layerOrigin: CGPoint) -> Shader {
+    func refraction(layerOrigin: CGPoint, revealsBackground: Bool) -> Shader {
         let drawingOrigin = CGPoint(x: layerOrigin.x - drawingBounds.minX, y: layerOrigin.y - drawingBounds.minY)
         return ShaderLibrary.default.starcatColorDotWaveRefraction(
-            .float2(drawingOrigin), .float2(drawingBounds.size), sourceBounds, .float(progress)
+            .float2(drawingOrigin), .float2(drawingBounds.size), sourceBounds, .float(progress),
+            .float(revealsBackground ? 1.0 : 0.0)
         )
     }
 
@@ -134,13 +135,14 @@ private struct ColorDotWaveFrame: Sendable {
 }
 
 private struct ColorDotWaveRefraction: ViewModifier {
+    let revealsBackground: Bool
     @Environment(\.colorDotWaveFrame) private var frame
 
     func body(content: Content) -> some View {
-        content.visualEffect { [frame] effect, geometry in
+        content.visualEffect { [frame, revealsBackground] effect, geometry in
             let origin = frame?.coordinateSpace.map { geometry.frame(in: .named($0)).origin } ?? .zero
             return effect.layerEffect(
-                (frame ?? .idle).refraction(layerOrigin: origin),
+                (frame ?? .idle).refraction(layerOrigin: origin, revealsBackground: revealsBackground),
                 // Metal 最远的 RGB 采样在水平 12.32pt、垂直 9.04pt 以内。
                 maxSampleOffset: CGSize(width: 13, height: 10),
                 isEnabled: frame != nil
@@ -155,8 +157,8 @@ extension View {
         anchorPreference(key: ColorDotWaveSourceKey.self, value: .bounds) { isEnabled ? [id: $0] : [:] }
     }
 
-    /// 对原生 SwiftUI 内容开启可选 RGB 折射；AppKit 承载的内容可直接保留点阵覆盖。
-    func colorDotWaveRefraction() -> some View {
-        modifier(ColorDotWaveRefraction())
+    /// 只有覆盖在新内容上的离场快照才随波峰消隐；常驻标题、头像只做 RGB 折射。
+    func colorDotWaveRefraction(revealsBackground: Bool = false) -> some View {
+        modifier(ColorDotWaveRefraction(revealsBackground: revealsBackground))
     }
 }
