@@ -57,6 +57,7 @@ struct ICloudSyncLocalTests {
         try dbQueue.read { db in
             #expect(try migrator.appliedIdentifiers(db).contains("v30-icloud-user-data"))
             #expect(try migrator.appliedIdentifiers(db).contains("v31-icloud-unified-consent"))
+            #expect(try migrator.appliedIdentifiers(db).contains("v32-icloud-sync-recovery"))
             #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM icloud_sync_scopes") == 0)
             #expect(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM icloud_sync_zones") == 0)
             try db.checkForeignKeys()
@@ -118,6 +119,41 @@ struct ICloudSyncLocalTests {
             #expect(try String.fetchAll(db, sql: "SELECT change_id FROM icloud_sync_dirty") == ["queued-change"])
             #expect(try SearchHistory.fetchOne(db, key: "legacy-history")?.query == "Legacy Query")
             #expect(try !db.columns(in: "icloud_sync_scopes").contains { $0.name == "sync_search_history" })
+            try db.checkForeignKeys()
+        }
+    }
+
+    @Test("v31 升级保留两个区域的进度和暂未处理的删除与冲突，回执不触发新轮次")
+    func recoveryMigrationPreservesState() throws {
+        var migrator = DatabaseMigrator()
+        DatabaseMigrations.registerAll(into: &migrator)
+        let writer = try DatabaseQueue()
+        try migrator.migrate(writer, upTo: "v31-icloud-unified-consent")
+        try writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO icloud_sync_scopes VALUES (1, 'scope', 1);
+                INSERT INTO icloud_local_business_scope (github_user_id, icloud_user_key) VALUES (1, 'scope');
+                INSERT INTO icloud_sync_zones VALUES
+                    (1, 'scope', 'user-data', X'01', 1, '2026-12-01T01:00:00Z'),
+                    (1, 'scope', 'search-history', X'02', 1, '2026-12-01T02:00:00Z');
+                INSERT INTO icloud_sync_dirty (github_user_id, icloud_user_key, kind, business_key, change_id, is_deleted, is_automatic)
+                VALUES (1, 'scope', 'repo-tag', '10:tag', 'delete-edge', 1, 0), (1, 'scope', 'note', '10', 'edit', 0, 0);
+                INSERT INTO icloud_sync_received VALUES (1, 'scope', 'user-data', 'note:10', X'01', 0, X'02');
+                """)
+        }
+        try migrator.migrate(writer)
+        try migrator.migrate(writer)
+        try writer.write { db in
+            let status = try ICloudSyncLocalLedger.status(githubUserID: 1, phase: .idle, canSync: true, in: db)
+            #expect(status.enabled && status.phase == .partial)
+            #expect(status.conflictCount == 1 && status.uploadCount == 1 && status.pendingCount == 2)
+            #expect(status.lastSuccess == "2026-12-01T01:00:00Z" && status.lastTransfer == "2026-12-01T02:00:00Z")
+            #expect(try Data.fetchAll(db, sql: "SELECT change_token FROM icloud_sync_zones ORDER BY change_token") == [Data([1]), Data([2])])
+            #expect(try String.fetchOne(db, sql: "SELECT change_id FROM icloud_sync_dirty WHERE is_deleted = 1") == "delete-edge")
+            #expect(try Data.fetchOne(db, sql: "SELECT conflict_local_value FROM icloud_sync_received") == Data([2]))
+            try db.execute(sql: "UPDATE icloud_sync_dirty SET change_id = 'new' WHERE kind = 'note'")
+            try db.execute(sql: "DELETE FROM icloud_sync_dirty WHERE change_id = 'delete-edge'")
+            #expect(try Int.fetchOne(db, sql: "SELECT queue_revision FROM icloud_local_business_scope") == 1)
             try db.checkForeignKeys()
         }
     }
@@ -222,13 +258,13 @@ struct ICloudSyncLocalTests {
                                     useCount: 3, lastUsedAt: instant, firstSeenAt: instant, modifiedAt: instant)
         let notePayload = try #require(ICloudSyncProjection.note(note))
         let historyPayload = ICloudSyncProjection.search(history)
-        let publicRepo = try #require(ICloudSyncProjection.PublicRepository(verifiedResponse: Self.repoDTO(id: 21)))
-        let otherRepo = try #require(ICloudSyncProjection.PublicRepository(verifiedResponse: Self.repoDTO(id: 22)))
+        let publicRepo = try #require(ICloudSyncProjection.PublicRepository(verifiedResponse: .iCloudFixture(id: 21)))
+        let otherRepo = try #require(ICloudSyncProjection.PublicRepository(verifiedResponse: .iCloudFixture(id: 22)))
         for visibility in [nil, "private", "internal", "unrecognized"] {
-            let dto = Self.repoDTO(id: 21, visibility: visibility)
+            let dto = GitHubRepoDTO.iCloudFixture(id: 21, visibility: visibility)
             #expect(ICloudSyncProjection.PublicRepository(verifiedResponse: dto) == nil)
         }
-        #expect(ICloudSyncProjection.PublicRepository(verifiedResponse: Self.repoDTO(id: 21, isPrivate: true)) == nil)
+        #expect(ICloudSyncProjection.PublicRepository(verifiedResponse: .iCloudFixture(id: 21, isPrivate: true)) == nil)
         let fixtures: [(ICloudSyncPayload, String, Set<String>)] = [
             (try #require(ICloudSyncProjection.tag(tag, parent: preset)), "tag", ["id", "name", "color", "icon", "sortOrder"]),
             (try #require(ICloudSyncProjection.repoTag(repoID: 21, tag: tag)), "repoTag", ["repoID", "tagID"]),
@@ -265,16 +301,6 @@ struct ICloudSyncLocalTests {
         #expect(ICloudSyncProjection.note(empty) == nil)
     }
 
-    /// 仅生成本次白名单验证所需的仓库可见性组合；不经过 GitHub API。
-    private static func repoDTO(id: Int64, visibility: String? = "public", isPrivate: Bool = false) -> GitHubRepoDTO {
-        GitHubRepoDTO(id: id, name: "fixture", fullName: "synthetic/fixture",
-                      owner: .init(id: 100, login: "synthetic", name: nil, avatarUrl: nil),
-                      description: nil, language: nil, stargazersCount: 0, forksCount: 0, watchersCount: 0,
-                      topics: nil, license: nil, homepage: nil, htmlUrl: "https://github.com/synthetic/fixture",
-                      cloneUrl: nil, sshUrl: nil, isPrivate: isPrivate, fork: false, archived: false,
-                      pushedAt: nil, createdAt: nil, updatedAt: nil, openIssuesCount: nil, defaultBranch: nil,
-                      disabled: nil, isTemplate: nil, score: nil, visibility: visibility)
-    }
 }
 
 /// 可切换来源和过期时间的本地权益替身，不碰 StoreKit/License 服务。

@@ -84,11 +84,19 @@ final class ICloudSyncEngine {
         try await authorize(scope, zone)
         if !changes.isEmpty { didApply(changes) }
 
-        let pending = try await writer.read { db in try SyncRun.outgoing(scope, zone, deviceID: device, db) }
+        let pending = try await writer.write { db in try SyncRun.outgoing(scope, zone, deviceID: device, db) }
         var needsRefresh = false
         for item in pending {
             try await authorize(scope, zone)
-            if let repoID = try SyncRun.repositoryID(item.mutation), try await repository(repoID)?.repoID != repoID { continue }
+            if let repoID = try SyncRun.repositoryID(item.mutation), try await repository(repoID)?.repoID != repoID {
+                try await authorize(scope, zone)
+                try await writer.write { db in
+                    try SyncRun.requireActive(scope, db)
+                    try SyncRun.waitForAccess(scope, kind: item.kind, key: item.key,
+                                              changeID: item.mutation.revision.mutationID, db: db)
+                }
+                continue
+            }
             try await authorize(scope, zone)
             try await writer.read { db in try SyncRun.requireActive(scope, db) }
             do { try await transport.save(item.mutation, expected: item.mutation.base, scope: scope, zone: zone) }
@@ -177,12 +185,23 @@ private enum SyncRun {
     static func prepare(_ scope: ICloudSyncScope, _ zone: ICloudSyncZone, _ db: Database) throws {
         try db.execute(sql: "INSERT OR IGNORE INTO icloud_sync_zones (github_user_id, icloud_user_key, zone) VALUES (?, ?, ?)",
                        arguments: [scope.githubUserID, scope.iCloudUserKey, zone.rawValue])
-        if try Bool.fetchOne(db, sql: "SELECT first_merge_completed FROM icloud_sync_zones WHERE github_user_id = ? AND icloud_user_key = ? AND zone = ?",
-                             arguments: [scope.githubUserID, scope.iCloudUserKey, zone.rawValue]) == false {
-            try ICloudSyncLocalSnapshot.seed(scope: scope, zone: zone, in: db)
+        let parameters: StatementArguments = [scope.githubUserID, scope.iCloudUserKey, zone.rawValue]
+        let progress = try Row.fetchOne(db, sql: """
+            SELECT first_merge_completed, needs_rescan FROM icloud_sync_zones
+            WHERE github_user_id = ? AND icloud_user_key = ? AND zone = ?
+            """, arguments: parameters)
+        let seeded: Bool = progress?["first_merge_completed"] ?? false
+        let rescan: Bool = progress?["needs_rescan"] ?? false
+        if !seeded || (zone == .userData && rescan) {
+            // 初始和恢复扫描已经在本轮处理，避免触发器把同一批任务再次唤醒。
+            try db.execute(sql: "UPDATE icloud_local_business_scope SET capture_changes = 0 WHERE github_user_id = ?", arguments: [scope.githubUserID])
+            try ICloudSyncLocalSnapshot.seed(scope: scope, zone: zone, onlyMissing: seeded, in: db)
+            try db.execute(sql: "UPDATE icloud_local_business_scope SET capture_changes = 1 WHERE github_user_id = ?", arguments: [scope.githubUserID])
             // “已做初始本机扫描”而非同步成功，成功时间仅由 finish 记录。
-            try db.execute(sql: "UPDATE icloud_sync_zones SET first_merge_completed = 1 WHERE github_user_id = ? AND icloud_user_key = ? AND zone = ?",
-                           arguments: [scope.githubUserID, scope.iCloudUserKey, zone.rawValue])
+            try db.execute(sql: """
+                UPDATE icloud_sync_zones SET first_merge_completed = 1, needs_rescan = 0
+                WHERE github_user_id = ? AND icloud_user_key = ? AND zone = ?
+                """, arguments: parameters)
         }
     }
 
@@ -207,8 +226,14 @@ private enum SyncRun {
             let previous = try existing(recordName: remote.recordName, scope: scope, zone: zone, db: db)
             if let previous, remote.revision < previous.remote.revision
                 || (remote.revision == previous.remote.revision && !previous.pending) { continue }
-            let local = if let previousConflict = previous?.conflict { previousConflict }
-                        else { try localMutation(scope: scope, kind: key.kind, key: key.key, deviceID: deviceID, base: previous?.pending == true ? previous?.remote.base : previous?.remote.revision, db: db) }
+            // 冲突出现后仍允许编辑。沿用原共同基线（包括 nil），但必须比较当前正文和变更 ID。
+            let local: ICloudSyncMutation?
+            if let conflict = previous?.conflict, let repoID = try repositoryID(remote) {
+                local = try currentNote(conflict, repoID: repoID, scope: scope, deviceID: deviceID, db: db)
+            } else {
+                let base = previous?.pending == true ? previous?.remote.base : previous?.remote.revision
+                local = try localMutation(scope: scope, kind: key.kind, key: key.key, deviceID: deviceID, base: base, db: db)
+            }
             var conflict: ICloudSyncMutation?
             var pending = false
             var toApply = remote
@@ -233,6 +258,11 @@ private enum SyncRun {
                     try Int64.fetchAll(db, sql: "SELECT repo_id FROM repo_tags WHERE tag_id = ?", arguments: [key.key])
                 } else { repoID.map { [$0] } ?? [] }
                 pending = try !ICloudSyncDomainStore.apply(toApply, zone: zone, publicRepository: evidence, now: timestamp(), in: db)
+                // CloudKit 不保证先后顺序，只对未能应用的边核查墓碑，正常关联不额外查询。
+                if pending, key.kind == "repo-tag", remote.payload != nil, try deletedTag(for: key.key, scope: scope, db: db) {
+                    try store(remote, pending: false, conflict: nil, scope: scope, zone: zone, db: db)
+                    continue
+                }
                 if !pending { changes.append(.init(kind: key.kind, payload: toApply.payload, repoIDs: affected)) }
             }
             if clearDirty, !pending, let local {
@@ -250,17 +280,49 @@ private enum SyncRun {
             .map { try JSONDecoder().decode(ICloudSyncMutation.self, from: $0) }
     }
 
+    /// 缺少父行也可能只是跨页迟到。只有该组合的本地删除或已收到的云墓碑才能确认失效。
+    private static func deletedTag(for edge: String, scope: ICloudSyncScope, db: Database) throws -> Bool {
+        guard let separator = edge.firstIndex(of: ":") else { throw ICloudSyncDomainStore.InvalidRecord() }
+        let tagID = String(edge[edge.index(after: separator)...])
+        if try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM tags WHERE id = ?)", arguments: [tagID]) == true { return false }
+        if try Bool.fetchOne(db, sql: """
+            SELECT is_deleted FROM icloud_sync_dirty WHERE github_user_id = ? AND icloud_user_key = ?
+            AND kind = 'tag' AND business_key = ?
+            """, arguments: [scope.githubUserID, scope.iCloudUserKey, tagID]) == true { return true }
+        guard let parent = try existing(recordName: "tag:\(tagID)", scope: scope, zone: .userData, db: db) else { return false }
+        return parent.remote.payload == nil
+    }
+
+    /// 只暂缓本次核验过的版本，不让迟到的 GitHub 回应把另一笔编辑一起标成不可访问。
+    static func waitForAccess(_ scope: ICloudSyncScope, kind: String, key: String, changeID: String, db: Database) throws {
+        try db.execute(sql: """
+            UPDATE icloud_sync_dirty SET waiting_for_access = 1
+            WHERE github_user_id = ? AND icloud_user_key = ? AND kind = ? AND business_key = ? AND change_id = ?
+                AND waiting_for_access = 0
+            """, arguments: [scope.githubUserID, scope.iCloudUserKey, kind, key, changeID])
+    }
+
     static func outgoing(_ scope: ICloudSyncScope, _ zone: ICloudSyncZone, deviceID: String, _ db: Database) throws -> [Outgoing] {
         try requireActive(scope, db)
         return try Row.fetchAll(db, sql: """
-            SELECT kind, business_key FROM icloud_sync_dirty WHERE github_user_id = ? AND icloud_user_key = ?
+            SELECT kind, business_key, change_id, is_deleted FROM icloud_sync_dirty WHERE github_user_id = ? AND icloud_user_key = ?
             AND (kind = 'search-history') = ? ORDER BY kind, business_key
             """, arguments: [scope.githubUserID, scope.iCloudUserKey, zone == .searchHistory]).compactMap { row in
             let kind: String = row["kind"]
             let key: String = row["business_key"]
+            let changeID: String = row["change_id"]
+            let deleted: Bool = row["is_deleted"]
             let previous = try existing(recordName: "\(kind):\(key)", scope: scope, zone: zone, db: db)
-            guard previous?.conflict == nil, previous?.pending != true,
-                  let mutation = try localMutation(scope: scope, kind: kind, key: key, deviceID: deviceID, base: previous?.remote.revision, db: db) else { return nil }
+            guard previous?.conflict == nil, previous?.pending != true else { return nil }
+            guard let mutation = try localMutation(scope: scope, kind: kind, key: key, deviceID: deviceID,
+                                                   base: previous?.remote.revision, db: db) else {
+                if kind == "repo-tag", !deleted, try deletedTag(for: key, scope: scope, db: db) {
+                    try ICloudSyncChangeJournal.acknowledge(scope: scope, kind: kind, key: key, changeID: changeID, in: db)
+                } else if try ICloudSyncDomainStore.repositoryID(kind: kind, key: key) != nil {
+                    try waitForAccess(scope, kind: kind, key: key, changeID: changeID, db: db)
+                }
+                return nil
+            }
             return Outgoing(mutation: mutation, kind: kind, key: key)
         }
     }
@@ -273,6 +335,12 @@ private enum SyncRun {
 
     static func finish(_ scope: ICloudSyncScope, _ zone: ICloudSyncZone, _ db: Database) throws {
         try requireActive(scope, db)
+        // 本区已完成一轮传输。暂缓或冲突仍保留，不能把这次时间冒充两区完整成功。
+        let stamp = timestamp()
+        try db.execute(sql: """
+            UPDATE icloud_sync_zones SET last_transfer_at = ?
+            WHERE github_user_id = ? AND icloud_user_key = ? AND zone = ?
+            """, arguments: [stamp, scope.githubUserID, scope.iCloudUserKey, zone.rawValue])
         try db.execute(sql: """
             UPDATE icloud_sync_zones SET last_success_at = ? WHERE github_user_id = ? AND icloud_user_key = ? AND zone = ?
             AND NOT EXISTS (
@@ -283,7 +351,20 @@ private enum SyncRun {
                 AND r.icloud_user_key = icloud_sync_zones.icloud_user_key AND r.zone = icloud_sync_zones.zone
                 AND (r.pending_apply = 1 OR r.conflict_local_value IS NOT NULL)
             )
-            """, arguments: [timestamp(), scope.githubUserID, scope.iCloudUserKey, zone.rawValue, zone == .searchHistory])
+            """, arguments: [stamp, scope.githubUserID, scope.iCloudUserKey, zone.rawValue, zone == .searchHistory])
+    }
+
+    /// 拉取比较和用户审阅必须看到相同版本。仓库暂不可访问时，出站投影会拒绝读取，
+    /// 但本机编辑仍可保存。本地比较可读此时的正文，绝不能将这个回退值用于上传。
+    private static func currentNote(_ preserved: ICloudSyncMutation, repoID: Int64, scope: ICloudSyncScope,
+                                    deviceID: String, db: Database) throws -> ICloudSyncMutation {
+        if let current = try localMutation(scope: scope, kind: "note", key: String(repoID), deviceID: deviceID,
+                                           base: preserved.base, db: db) { return current }
+        var local = preserved
+        if let note = try RepoNote.fetchOne(db, key: repoID), let payload = ICloudSyncProjection.note(note) {
+            local.payload = payload
+        }
+        return local
     }
 
     static func noteConflicts(_ scope: ICloudSyncScope, deviceID: String, db: Database) throws -> [ICloudSyncNoteConflict] {
@@ -294,8 +375,7 @@ private enum SyncRun {
             """, arguments: [scope.githubUserID, scope.iCloudUserKey]).compactMap { name in
             guard let versions = try existing(recordName: name, scope: scope, zone: .userData, db: db),
                   let preserved = versions.conflict, let repoID = try repositoryID(versions.remote) else { return nil }
-            let local = try localMutation(scope: scope, kind: "note", key: String(repoID), deviceID: deviceID,
-                                          base: preserved.base, db: db) ?? preserved
+            let local = try currentNote(preserved, repoID: repoID, scope: scope, deviceID: deviceID, db: db)
             return ICloudSyncNoteConflict(repoID: repoID, local: local, remote: versions.remote)
         }
     }

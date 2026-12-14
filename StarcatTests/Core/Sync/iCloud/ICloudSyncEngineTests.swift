@@ -130,6 +130,131 @@ struct ICloudSyncEngineTests {
         #expect(await cloud.saveCount("tag:b-second") == 1)
     }
 
+    @Test("冲突期间本机重写正文，对端清空不能用上一次的空快照覆盖新正文")
+    func editingAfterConflict() async throws {
+        let scope = try makeScope()
+        let cloud = MemoryTransport()
+        let local = try makeDatabase(scope)
+        let peer = try makeDatabase(scope)
+        let notes = GRDBRepoNoteRepository(database: local)
+        let otherNotes = GRDBRepoNoteRepository(database: peer)
+        let localEngine = engine(cloud, device: "A")
+        let otherEngine = engine(cloud, device: "B")
+        try await notes.updateContent(repoId: 10, content: "baseline")
+        try await localEngine.run(scope: scope, zone: .userData, writer: local.writer)
+        try await otherEngine.run(scope: scope, zone: .userData, writer: peer.writer)
+        try await notes.updateContent(repoId: 10, content: nil)
+        try await otherNotes.updateContent(repoId: 10, content: "other edit")
+        try await otherEngine.run(scope: scope, zone: .userData, writer: peer.writer)
+        try await localEngine.run(scope: scope, zone: .userData, writer: local.writer)
+        let old = try #require(try await localEngine.noteConflicts(scope: scope, writer: local.writer).first)
+
+        try await notes.updateContent(repoId: 10, content: "new local body")
+        try await otherNotes.updateContent(repoId: 10, content: nil)
+        try await otherEngine.run(scope: scope, zone: .userData, writer: peer.writer)
+        try await localEngine.run(scope: scope, zone: .userData, writer: local.writer)
+        #expect(try await notes.find(repoId: 10)?.content == "new local body")
+        let current = try #require(try await localEngine.noteConflicts(scope: scope, writer: local.writer).first)
+        #expect(current.local.revision != old.local.revision)
+        #expect(current.remote.revision != old.remote.revision)
+        #expect(await cloud.saveCount("note:10") == 3)
+        await #expect(throws: ICloudSyncEngine.SyncError.conflictChanged) {
+            try await localEngine.resolveNote(old, choice: .remote, scope: scope, writer: local.writer)
+        }
+        // 失去访问权限只影响出站，本机笔记仍可编辑，旧审阅结果也不能覆盖这次编辑。
+        try await local.writer.write { db in
+            try db.execute(sql: "UPDATE repos SET access_state = 'unavailable' WHERE id = 10")
+        }
+        try await notes.updateContent(repoId: 10, content: "offline edit")
+        await #expect(throws: ICloudSyncEngine.SyncError.conflictChanged) {
+            try await localEngine.resolveNote(current, choice: .remote, scope: scope, writer: local.writer)
+        }
+        let review = try #require(try await localEngine.noteConflicts(scope: scope, writer: local.writer).first)
+        guard case .note(_, "offline edit", _, _) = review.local.payload else {
+            Issue.record("本机审阅仍在使用旧快照")
+            return
+        }
+    }
+
+    @Test("首次过滤的仓库恢复后补传标签和阅读状态，不重发已确认的记录")
+    func repositoryRecovery() async throws {
+        let scope = try makeScope()
+        let cloud = MemoryTransport()
+        let database = try makeDatabase(scope)
+        let sync = engine(cloud, device: "A")
+        try await database.writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO tags (id, name, created_at, updated_at) VALUES ('t', 'tag', 'd', 'd');
+                INSERT INTO repo_tags VALUES (10, 't', 'd');
+                UPDATE repos SET access_state = 'unavailable' WHERE id = 10;
+                INSERT INTO repo_notes (repo_id, status) VALUES (10, 'read');
+                """)
+        }
+        try await sync.run(scope: scope, zone: .userData, writer: database.writer)
+        #expect(await cloud.saveCount("repo-tag:10:t") == 0)
+        #expect(await cloud.saveCount("reading-status:10") == 0)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE repos SET access_state = 'accessible' WHERE id = 10")
+        }
+        try await sync.run(scope: scope, zone: .userData, writer: database.writer)
+        #expect(await cloud.saveCount("reading-status:10") == 1)
+        #expect(await cloud.saveCount("repo-tag:10:t") == 1)
+        #expect(await cloud.saveCount("tag:t") == 1)
+    }
+
+    @Test("删除自建标签后既不残留待上传的新增关联，也不在新设备等待已删除的父标签")
+    func deletedParentDoesNotStrandEdges() async throws {
+        let scope = try makeScope()
+        let cloud = MemoryTransport()
+        let database = try makeDatabase(scope)
+        let sync = engine(cloud, device: "A")
+        let tags = GRDBTagRepository(database: database)
+        let edges = GRDBRepoTagRepository(database: database)
+        try await tags.create(tag("t"))
+        try await edges.addTag(repoId: 10, tagId: "t")
+        try await sync.run(scope: scope, zone: .userData, writer: database.writer)
+        try await edges.addTag(repoId: 11, tagId: "t")
+        try await tags.delete(id: "t")
+        try await sync.run(scope: scope, zone: .userData, writer: database.writer)
+        #expect(await cloud.saveCount("repo-tag:11:t") == 0)
+        #expect(await cloud.saveCount("tag:t") == 2)
+        await cloud.useLatestSnapshot()
+        let fresh = try makeDatabase(scope)
+        try await engine(cloud, device: "B").run(scope: scope, zone: .userData, writer: fresh.writer)
+        for store in [database, fresh] {
+            let remaining = try await store.writer.read { db in
+                try ICloudSyncLocalLedger.status(githubUserID: 1, phase: .idle, canSync: true, in: db)
+            }
+            #expect(remaining.pendingCount == 0)
+        }
+    }
+
+    @Test("父标签尚未到达时保留入站关联，下一轮补齐后再应用")
+    func missingParentIsNotDeletion() async throws {
+        let scope = try makeScope()
+        let cloud = MemoryTransport()
+        let database = try makeDatabase(scope)
+        let sync = engine(cloud, device: "A")
+        let edge = ICloudSyncPayload.repoTag(repoID: 10, tagID: "later")
+        let parent = try #require(ICloudSyncProjection.tag(tag("later"), parent: nil))
+        for payload in [edge, parent] {
+            let revision = ICloudSyncRevision(counter: 1, deviceID: "B", mutationID: payload.recordName)
+            try await cloud.save(.init(recordName: payload.recordName, revision: revision, base: nil, payload: payload),
+                                 expected: nil, scope: scope, zone: .userData)
+            try await sync.run(scope: scope, zone: .userData, writer: database.writer)
+            let status = try await database.writer.read { db in
+                try ICloudSyncLocalLedger.status(githubUserID: 1, phase: .idle, canSync: true, in: db)
+            }
+            if payload == edge {
+                #expect(status.phase == .partial && status.pendingCount == 1)
+                #expect(status.waiting.first?.needsAccess == false)
+            } else {
+                #expect(status.pendingCount == 0)
+                #expect(try await GRDBRepoTagRepository(database: database).fetchTagIds(forRepo: 10) == ["later"])
+            }
+        }
+    }
+
     private func makeScope() throws -> ICloudSyncScope {
         try #require(ICloudSyncScope(githubUserID: 1, container: "fixture", iCloudRecordName: "test-account"))
     }
@@ -153,13 +278,7 @@ struct ICloudSyncEngineTests {
 
     private func engine(_ cloud: MemoryTransport, device: String) -> ICloudSyncEngine {
         ICloudSyncEngine(transport: cloud, deviceID: device, checkAccess: { _, _ in }, repository: { id in
-            let dto = GitHubRepoDTO(id: id, name: "fixture-\(id)", fullName: "synthetic/fixture-\(id)",
-                owner: .init(id: 1, login: "synthetic", name: nil, avatarUrl: nil), description: nil, language: nil,
-                stargazersCount: 0, forksCount: 0, watchersCount: 0, topics: nil, license: nil, homepage: nil,
-                htmlUrl: "https://github.com/synthetic/fixture", cloneUrl: nil, sshUrl: nil, isPrivate: false,
-                fork: false, archived: false, pushedAt: nil, createdAt: nil, updatedAt: nil, openIssuesCount: nil,
-                defaultBranch: nil, disabled: nil, isTemplate: nil, score: nil, visibility: "public")
-            return ICloudSyncProjection.PublicRepository(verifiedResponse: dto)
+            ICloudSyncProjection.PublicRepository(verifiedResponse: .iCloudFixture(id: id))
         })
     }
 
@@ -182,6 +301,9 @@ private actor MemoryTransport: ICloudSyncTransport {
     func loseNextReceipt() { dropReceipt = true }
     func rejectOnce(_ name: String) { rejectRecordName = name }
     func saveCount(_ key: String) -> Int { changes.filter { $0.recordName == key }.count }
+
+    /// 新设备全拉可能只收到当前版本，且父标签墓碑排在旧关联之前。
+    func useLatestSnapshot() { changes = current.values.sorted { $0.recordName > $1.recordName } }
 
     func pull(scope: ICloudSyncScope, zone: ICloudSyncZone, cursor: Data?) async throws -> ICloudSyncPage {
         guard !offline else { throw Failure.offline }

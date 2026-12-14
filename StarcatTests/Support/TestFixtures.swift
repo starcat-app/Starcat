@@ -21,6 +21,19 @@ import Foundation
 import GRDB
 @testable import Starcat
 
+extension GitHubRepoDTO {
+    /// 本机白名单、双端推拉和恢复访问使用相同的合成 GitHub 证据。名称包含 ID，避免空库插入时撞名。
+    static func iCloudFixture(id: Int64, visibility: String? = "public", isPrivate: Bool = false) -> GitHubRepoDTO {
+        GitHubRepoDTO(id: id, name: "fixture-\(id)", fullName: "synthetic/fixture-\(id)",
+                      owner: .init(id: 100, login: "synthetic", name: nil, avatarUrl: nil),
+                      description: nil, language: nil, stargazersCount: 0, forksCount: 0, watchersCount: 0,
+                      topics: nil, license: nil, homepage: nil, htmlUrl: "https://github.com/synthetic/fixture-\(id)",
+                      cloneUrl: nil, sshUrl: nil, isPrivate: isPrivate, fork: false, archived: false,
+                      pushedAt: nil, createdAt: nil, updatedAt: nil, openIssuesCount: nil, defaultBranch: nil,
+                      disabled: nil, isTemplate: nil, score: nil, visibility: visibility)
+    }
+}
+
 extension DatabaseManaging {
 
     /// 在数据库里插一行最小可工作的 `repos` 记录，仅用于满足外键约束。

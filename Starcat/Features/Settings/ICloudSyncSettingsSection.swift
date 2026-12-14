@@ -28,6 +28,8 @@ struct ICloudSyncSettingsSection: View {
     @State private var actionFailure: ActionFailure?
     @State private var busy = false
     @State private var review: ICloudNoteReview?
+    @State private var showAccessWaits = false
+    @State private var showDependencyWaits = false
 
     private var runtime: ICloudSyncRuntime { dependencies.iCloudSync }
     private var status: ICloudSyncStatus { runtime.status }
@@ -47,19 +49,28 @@ struct ICloudSyncSettingsSection: View {
                     if (syncing || validatingLicense) && !reduceMotion {
                         ProgressView().controlSize(.small).accessibilityHidden(true)
                     }
-                    Text(validatingLicense ? "settings.icloud.action.validatingLicense" : LocalizedStringKey(status.phase.titleKey))
+                    Text(validatingLicense ? "settings.icloud.action.validatingLicense" : LocalizedStringKey(status.titleKey))
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: syncing || validatingLicense)
             }
             if status.enabled || status.lastSuccess != nil {
-                LabeledContent("settings.icloud.lastSuccess.label") {
-                    if let last = status.lastSuccess, let date = ISO8601DateFormatter.shared.date(from: last) {
-                        Text(date.formatted(.dateTime.year().month().day().hour().minute().locale(locale)))
-                    } else {
-                        Text("settings.icloud.lastSuccess.never")
+                if status.lastSuccess != nil || status.lastTransfer == nil {
+                    syncTime("settings.icloud.lastSuccess.label", value: status.lastSuccess)
+                }
+                if status.lastTransfer != nil && (status.lastSuccess == nil || status.phase == .partial) {
+                    syncTime("settings.icloud.lastTransfer.label", value: status.lastTransfer)
+                }
+                if status.uploadCount > 0 || !status.waiting.isEmpty || syncing {
+                    LabeledContent("settings.icloud.pending.upload") {
+                        Text(status.uploadCount, format: .number.locale(locale))
                     }
                 }
-                LabeledContent("settings.icloud.pending.label") { Text(status.pendingCount, format: .number.locale(locale)) }
+                if status.enabled && ![.accountChanged, .signedOut].contains(status.phase) {
+                    waitingRows("settings.icloud.waiting.access", items: status.waiting.filter(\.needsAccess),
+                                expanded: $showAccessWaits)
+                    waitingRows("settings.icloud.waiting.dependency", items: status.waiting.filter { !$0.needsAccess },
+                                expanded: $showDependencyWaits)
+                }
             }
             if status.conflictCount > 0 {
                 LabeledContent("settings.icloud.conflicts.label") { Text(status.conflictCount, format: .number.locale(locale)) }
@@ -67,14 +78,9 @@ struct ICloudSyncSettingsSection: View {
             if status.enabled || status.conflictCount > 0 {
                 HStack {
                     Spacer(minLength: 0)
-                    if status.conflictCount > 0 {
-                        Button("settings.icloud.conflicts.review") { run { try await openConflict() } }
-                    }
-                    if status.phase == .accountChanged {
-                        Button("settings.icloud.account.review") { prepareEnable() }
-                    } else if status.enabled, ![.requiresPro, .unavailable, .signedOut].contains(status.phase) {
-                        Button("action.retry") { Task { try? await runtime.retry() } }
-                            .disabled(syncing)
+                    ViewThatFits(in: .horizontal) {
+                        HStack { syncActions }.fixedSize()
+                        VStack(alignment: .trailing) { syncActions }
                     }
                 }
                 .disabled(changing)
@@ -109,6 +115,63 @@ struct ICloudSyncSettingsSection: View {
             confirmedEnable = nil
             actionFailure = nil
             review = nil
+            showAccessWaits = false
+            showDependencyWaits = false
+        }
+    }
+
+    @ViewBuilder private var syncActions: some View {
+        if status.conflictCount > 0 {
+            Button("settings.icloud.conflicts.review") { run { try await openConflict() } }
+        }
+        if status.phase == .accountChanged {
+            Button("settings.icloud.account.review") { prepareEnable() }
+        } else if status.enabled, ![.requiresPro, .unavailable, .signedOut].contains(status.phase) {
+            Button(syncActionTitle) { run(lockControls: false) { try await runtime.retry() } }
+                .disabled(syncing)
+        }
+    }
+
+    private var syncActionTitle: LocalizedStringKey {
+        if showAccessWaits && status.waiting.contains(where: \.needsAccess) { return "repo.access.recheck" }
+        if [.failed, .offline, .accountUnavailable, .quota].contains(status.phase) { return "action.retry" }
+        return "settings.icloud.action.syncNow"
+    }
+
+    private func syncTime(_ title: LocalizedStringKey, value: String?) -> some View {
+        LabeledContent(title) {
+            if let value, let date = ISO8601DateFormatter.shared.date(from: value) {
+                Text(date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute(.twoDigits).locale(locale)))
+            } else {
+                Text("settings.icloud.lastSuccess.never")
+            }
+        }
+    }
+
+    /// 展开只读取本轮本机快照。用户主动重试时才复查仓库权限。
+    @ViewBuilder private func waitingRows(_ title: LocalizedStringKey, items: [ICloudSyncWait],
+                                         expanded: Binding<Bool>) -> some View {
+        if !items.isEmpty {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { expanded.wrappedValue.toggle() }
+            } label: {
+                HStack {
+                    Text(title)
+                    Spacer()
+                    Text(items.count, format: .number.locale(locale))
+                    Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            if expanded.wrappedValue {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    ICloudSyncWaitRow(item: item, alternate: !index.isMultiple(of: 2))
+                        .transition(.opacity)
+                }
+            }
         }
     }
 
@@ -172,12 +235,14 @@ struct ICloudSyncSettingsSection: View {
     }
 
     private func run(recovering startingData: ICloudLocalBusinessScope.StartingData? = nil,
+                     lockControls: Bool = true,
                      _ operation: @escaping @MainActor () async throws -> Void) {
         guard !changing else { return }
         let revision = runtime.accountRevision
-        busy = true
+        // 手动同步由运行状态防重，长轮次期间必须仍能关掉开关并取消传输。
+        if lockControls { busy = true }
         Task {
-            defer { busy = false }
+            defer { if lockControls { busy = false } }
             guard revision == runtime.accountRevision else { return }
             do { try await operation() }
             catch is CancellationError { }
@@ -200,6 +265,44 @@ struct ICloudSyncSettingsSection: View {
                 }
             }
         }
+    }
+}
+
+/// 只显示仓库与资料类型，不在设置中暴露同步键或正文。
+private struct ICloudSyncWaitRow: View {
+    let item: ICloudSyncWait
+    let alternate: Bool
+    @State private var hovered = false
+    @Environment(\.starcatReduceMotion) private var reduceMotion
+
+    private var fieldName: LocalizedStringKey {
+        switch item.kind {
+        case "note": "repo.privateNotes"
+        case "reading-status": "list.filter.status"
+        case "library-membership": "sidebar.library"
+        case "release-subscription": "subscription.feature.releaseSubscription"
+        case "release-notifications": "settings.notifications.title"
+        default: "repoTags.label"
+        }
+    }
+
+    var body: some View {
+        HStack {
+            if let repoID = item.repoID {
+                let name = item.repoName ?? "#\(repoID)"
+                Text(verbatim: name).lineLimit(1).truncationMode(.middle).help(name)
+                Spacer()
+            }
+            Text(fieldName).foregroundStyle(.secondary)
+        }
+        .font(.callout)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(hovered ? 0.08 : (alternate ? 0.035 : 0)), in: RoundedRectangle(cornerRadius: 5))
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: hovered)
     }
 }
 

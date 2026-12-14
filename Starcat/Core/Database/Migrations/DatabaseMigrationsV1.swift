@@ -144,6 +144,41 @@ enum DatabaseMigrations {
         registerV29(into: &migrator)
         registerV30(into: &migrator)
         registerV31(into: &migrator)
+        registerV32(into: &migrator)
+    }
+
+    /// v30 的队列没有 rowid，GRDB 收不到它的更新通知。用同事务的活动行传递变更序号，
+    /// 不重建队列，也不改变任何已确认的版本、冲突、同意或 CloudKit 游标。
+    private static func registerV32(into migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v32-icloud-sync-recovery") { db in
+            try db.execute(sql: """
+                ALTER TABLE icloud_local_business_scope ADD COLUMN queue_revision INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE icloud_sync_zones ADD COLUMN needs_rescan INTEGER NOT NULL DEFAULT 1;
+                ALTER TABLE icloud_sync_zones ADD COLUMN last_transfer_at TEXT;
+                ALTER TABLE icloud_sync_dirty ADD COLUMN waiting_for_access INTEGER NOT NULL DEFAULT 0;
+                """)
+            // 回执只删除，暂缓只更新标记，都不能触发下一轮。批量写入由观察器按事务合并。
+            for (name, event) in [("insert", "INSERT"), ("edit", "UPDATE OF change_id")] {
+                try db.execute(sql: """
+                    CREATE TRIGGER icloud_wake_\(name) AFTER \(event) ON icloud_sync_dirty
+                    BEGIN
+                        UPDATE icloud_local_business_scope SET queue_revision = queue_revision + 1
+                        WHERE github_user_id = NEW.github_user_id AND icloud_user_key = NEW.icloud_user_key
+                            AND capture_changes = 1;
+                    END;
+                    """)
+            }
+            // 各组合共用仓库元数据，尚未切回的组合也要在下次激活时补扫自己的资料。
+            try db.execute(sql: """
+                CREATE TRIGGER icloud_repository_restored AFTER UPDATE OF access_state, is_private ON repos
+                WHEN NEW.access_state = 'accessible' AND NEW.is_private = 0
+                    AND (OLD.access_state != 'accessible' OR OLD.is_private = 1)
+                BEGIN
+                    UPDATE icloud_sync_zones SET needs_rescan = 1 WHERE zone = 'user-data';
+                    UPDATE icloud_local_business_scope SET queue_revision = queue_revision + 1;
+                END;
+                """)
+        }
     }
 
     /// 原先未采集历史的组合需要补扫本机存量，保留两区既有的游标、回执和待传记录。

@@ -6,11 +6,11 @@ import GRDB
 import Network
 import Observation
 
-/// 可向 CLI/MCP 公开的本机状态：没有账号标识、记录键、关键词、笔记正文或原始错误。
+/// 设置与任务面板共享的本机快照。显式编码只向 CLI/MCP 提供汇总，永不序列化等待明细。
 struct ICloudSyncStatus: Encodable, Equatable, Sendable {
     enum Phase: String, Codable, CaseIterable, Sendable {
         case unavailable, signedOut, disabled, requiresPro, checking, accountUnavailable, accountChanged
-        case idle, syncing, offline, quota, failed
+        case idle, pending, partial, syncing, offline, quota, failed
 
         /// 设置与后台任务面板共用状态文案，保持阻塞原因一致。
         var titleKey: String { "settings.icloud.status.\(rawValue)" }
@@ -19,12 +19,20 @@ struct ICloudSyncStatus: Encodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case phase, enabled, historyEnabled = "history_enabled", pendingCount = "pending_count"
         case conflictCount = "conflict_count", lastSuccess = "last_success"
+        case uploadCount = "upload_count", waitingCount = "waiting_count", lastTransfer = "last_transfer"
     }
     var phase: Phase
     var enabled = false
     var pendingCount = 0
     var conflictCount = 0
     var lastSuccess: String?
+    var lastTransfer: String?
+    var waiting: [ICloudSyncWait] = []
+
+    var uploadCount: Int { pendingCount - waiting.count - conflictCount }
+    var titleKey: String {
+        phase == .idle && lastSuccess != nil ? "settings.icloud.status.synced" : phase.titleKey
+    }
 
     func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -35,6 +43,9 @@ struct ICloudSyncStatus: Encodable, Equatable, Sendable {
         try container.encode(pendingCount, forKey: .pendingCount)
         try container.encode(conflictCount, forKey: .conflictCount)
         try container.encodeIfPresent(lastSuccess, forKey: .lastSuccess)
+        try container.encode(uploadCount, forKey: .uploadCount)
+        try container.encode(waiting.count, forKey: .waitingCount)
+        try container.encodeIfPresent(lastTransfer, forKey: .lastTransfer)
     }
 }
 
@@ -56,6 +67,7 @@ final class ICloudSyncRuntime {
     private let hasCloudPro: @MainActor () -> Bool
     private let refreshCloudProBeforeEnable: @MainActor () async -> Void
     private let repository: @MainActor (Int64) async throws -> ICloudSyncProjection.PublicRepository?
+    private let recheckRepository: @MainActor (Int64) async throws -> Void
     private let activate: @MainActor (ICloudSyncScope, ICloudLocalBusinessScope.StartingData) async throws -> Void
     private let deviceID: @MainActor () -> String
     private let didApply: @MainActor ([ICloudSyncLocalChange]) -> Void
@@ -65,7 +77,7 @@ final class ICloudSyncRuntime {
     @ObservationIgnored private var wakeUp: Task<Void, Never>?
     @ObservationIgnored private var changing: Task<Void, Error>?
     @ObservationIgnored private var dirtyObserver: (any DatabaseCancellable)?
-    @ObservationIgnored private var observedDirty: Set<String>?
+    @ObservationIgnored private var observedQueueRevision: Int64?
     @ObservationIgnored private var observerRevision = 0
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var accountChanges = 0
@@ -84,6 +96,7 @@ final class ICloudSyncRuntime {
          verifyGitHubID: @escaping @MainActor () async throws -> Int64, hasCloudPro: @escaping @MainActor () -> Bool,
          refreshCloudProBeforeEnable: @escaping @MainActor () async -> Void = {},
          repository: @escaping @MainActor (Int64) async throws -> ICloudSyncProjection.PublicRepository?,
+         recheckRepository: @escaping @MainActor (Int64) async throws -> Void = { _ in },
          activate: @escaping @MainActor (ICloudSyncScope, ICloudLocalBusinessScope.StartingData) async throws -> Void,
          deviceID: @escaping @MainActor () -> String,
          didApply: @escaping @MainActor ([ICloudSyncLocalChange]) -> Void = { _ in }) {
@@ -94,6 +107,7 @@ final class ICloudSyncRuntime {
         self.hasCloudPro = hasCloudPro
         self.refreshCloudProBeforeEnable = refreshCloudProBeforeEnable
         self.repository = repository
+        self.recheckRepository = recheckRepository
         self.activate = activate
         self.deviceID = deviceID
         self.didApply = didApply
@@ -132,7 +146,7 @@ final class ICloudSyncRuntime {
         activity.qualityOfService = .utility
         activity.schedule { [weak self] completion in
             Task { @MainActor in
-                try? await self?.retry()
+                try? await self?.retry(recheckAccess: false)
                 completion(.finished)
             }
         }
@@ -172,7 +186,7 @@ final class ICloudSyncRuntime {
                 try Task.checkCancellation()
                 guard let self else { return }
                 if self.running != nil { self.shouldRunAgain = true; return }
-                try await self.retry()
+                try await self.retry(recheckAccess: false)
             } catch { /* 快照给出稳定原因；异步信号不弹窗。 */ }
         }
     }
@@ -213,23 +227,22 @@ final class ICloudSyncRuntime {
             status = .init(phase: .signedOut)
             return
         }
-        // 一个仓库事务产生多个 dirty 键也只唤醒一次；回执只移除 ID，不能触发同步循环。
-        observedDirty = nil
+        // 观察有 rowid 的活动行。采集同键第二次修改也会递增序号，回执与回滚不会唤醒。
+        observedQueueRevision = nil
         observerRevision &+= 1
         let observation = observerRevision
         dirtyObserver = ValueObservation.tracking { db in
-            try Set(String.fetchAll(db, sql: """
-                SELECT d.change_id FROM icloud_sync_dirty d
-                JOIN icloud_local_business_scope a USING (github_user_id, icloud_user_key)
+            try Int64.fetchOne(db, sql: """
+                SELECT a.queue_revision FROM icloud_local_business_scope a
                 JOIN icloud_sync_scopes s USING (github_user_id, icloud_user_key)
-                WHERE d.github_user_id = ? AND s.is_enabled = 1
-                """, arguments: [id]))
+                WHERE a.github_user_id = ? AND s.is_enabled = 1
+                """, arguments: [id]) ?? 0
         }.removeDuplicates().start(in: database.writer, scheduling: .async(onQueue: .main), onError: { _ in }, onChange: { [weak self] now in
             MainActor.assumeIsolated {
                 guard let self, !self.accountBarrier, self.observerRevision == observation,
                       self.currentGitHubID() == id, self.database.currentUserId == id else { return }
-                let hasNewChanges = self.observedDirty.map { !now.isSubset(of: $0) } ?? false
-                self.observedDirty = now
+                let hasNewChanges = self.observedQueueRevision.map { now != $0 } ?? false
+                self.observedQueueRevision = now
                 if hasNewChanges { self.wake(after: .seconds(2)) }
             }
         })
@@ -259,7 +272,7 @@ final class ICloudSyncRuntime {
     }
 
     /// 手动重试只执行已经同意的范围；调用者取消不会绕过 App 持有的账号屏障。
-    func retry() async throws {
+    func retry(recheckAccess: Bool = true) async throws {
         try Task.checkCancellation()
         guard !accountBarrier, changing == nil else { throw CancellationError() }
         if let running { return try await running.value }
@@ -273,7 +286,7 @@ final class ICloudSyncRuntime {
                     self.wake()
                 }
             }
-            try await self.runWithBackoff(request: request)
+            try await self.runWithBackoff(request: request, recheckAccess: recheckAccess)
         }
         running = task
         try await task.value
@@ -394,13 +407,13 @@ final class ICloudSyncRuntime {
     }
 
     /// 同一轮最多追加一次短退避；更长的服务端等待由后续唤醒处理，手动重试也遵守冷却时间。
-    private func runWithBackoff(request: UInt64) async throws {
+    private func runWithBackoff(request: UInt64, recheckAccess: Bool) async throws {
         if let nextServerAttempt, nextServerAttempt > .now { throw Failure.deferred }
-        do { try await run(request: request) }
+        do { try await run(request: request, recheckAccess: recheckAccess) }
         catch {
             guard request == generation, let delay = retryDelay(error), delay <= 30 else { throw error }
             try await Task.sleep(for: .seconds(delay))
-            try await run(request: request)
+            try await run(request: request, recheckAccess: recheckAccess)
         }
     }
 
@@ -419,7 +432,7 @@ final class ICloudSyncRuntime {
         return (cloud.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue
     }
 
-    private func run(request: UInt64) async throws {
+    private func run(request: UInt64, recheckAccess: Bool) async throws {
         do {
             guard client != nil else { throw Failure.setupUnavailable }
             let (id, writer) = try captureDatabase()
@@ -433,6 +446,15 @@ final class ICloudSyncRuntime {
             status = try await readStatus(phase: .checking)
             let verified = try await requireIdentity(id: id, request: request)
             guard scope == verified else { throw Failure.accountChanged }
+            // 只在显式重试时重新检查被本机拦下的仓库，自动轮次由 Stars 的限量复查负责。
+            // 恢复访问只让记录重新参与投影，真正发送前仍须通过公开性核验。
+            if recheckAccess {
+                for repoID in Set(status.waiting.filter(\.needsAccess).compactMap(\.repoID)) {
+                    try requireCurrent(id, request)
+                    try await recheckRepository(repoID)
+                }
+                try requireCurrent(id, request)
+            }
             let engine = makeEngine()
             status = try await readStatus(phase: .syncing)
             do {
@@ -465,9 +487,7 @@ final class ICloudSyncRuntime {
                 guard let snapshot = try? await readStatus() else { continue }
                 try requireCurrent(id, request)
                 guard status.phase == .syncing else { return }
-                if snapshot.pendingCount != status.pendingCount {
-                    status.pendingCount = snapshot.pendingCount
-                }
+                if snapshot != status { status = snapshot }
             } catch {
                 return
             }

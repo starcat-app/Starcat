@@ -2346,6 +2346,12 @@ final class AppDependencies {
                 } catch NetworkError.notFound { return nil }
                 catch NetworkError.clientError(let code, _) where code == 403 || code == 451 { return nil }
             },
+            recheckRepository: { [repositoryAccessService, repoRepository] id in
+                guard let repo = try await repoRepository.findById(id),
+                      !repo.isPrivate, repo.accessState == .unavailable else { return }
+                do { _ = try await repositoryAccessService.verify(repo) }
+                catch NetworkError.clientError(403, _) { return }
+            },
             activate: { [weak self] scope, startingData in
                 guard let self else { throw CancellationError() }
                 try await self.activateICloudBusinessScope(scope, startingData: startingData, isSignedDevelopment: isSignedDevelopment)

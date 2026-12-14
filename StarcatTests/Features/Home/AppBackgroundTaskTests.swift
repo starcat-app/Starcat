@@ -237,6 +237,13 @@ struct AppBackgroundTaskTests {
         #expect(task.opensWindow && !task.canCancel)
     }
 
+    @Test("暂缓和待上传显示等待入口，不计为正在执行或网络失败", arguments: [ICloudSyncStatus.Phase.pending, .partial])
+    func iCloudSyncWaitsForWork(phase: ICloudSyncStatus.Phase) throws {
+        let task = try #require(AppBackgroundTask.iCloudSync(status: .init(phase: phase, enabled: true, pendingCount: 1)))
+        #expect(task.phase == .waiting && task.opensWindow && !task.canCancel)
+        #expect(task.phaseTitleKey == phase.titleKey)
+    }
+
     @Test("iCloud 切号检查、关闭和完成后不展示任务")
     func iCloudSyncHidesInactiveStatus() {
         for phase in ICloudSyncStatus.Phase.allCases {
@@ -310,7 +317,9 @@ struct AppBackgroundTaskTests {
         let usedKeys = Set(keys + AppBackgroundTask.Kind.allCases.map(\.titleKey) + ICloudSyncStatus.Phase.allCases.map(\.titleKey) + [
             "toolbar.status.tasks.countFormat", "toolbar.status.tasks.emptyShort", "toolbar.status.tasks.idleCaption",
             "aiOrganization.banner.viewTask", "aiOrganization.banner.pendingFormat", "aiOrganization.banner.failedFormat",
-            "settings.icloud.pending.label"
+            "settings.icloud.pending.label", "settings.icloud.action.syncNow", "settings.icloud.lastTransfer.label",
+            "settings.icloud.pending.upload", "settings.icloud.status.synced", "settings.icloud.waiting.access",
+            "settings.icloud.waiting.dependency"
         ])
         for key in usedKeys {
             let value = try #require(target[key], "\(locale.rawValue) 缺少 \(key)")

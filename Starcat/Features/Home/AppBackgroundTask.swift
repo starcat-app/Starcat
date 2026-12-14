@@ -221,7 +221,7 @@ struct AppBackgroundTask: Identifiable, Equatable {
         switch status.phase {
         case .checking: phase = .preparing
         case .syncing: phase = .running
-        case .offline: phase = .waiting
+        case .offline, .partial, .pending: phase = .waiting
         case .unavailable, .signedOut, .requiresPro, .accountUnavailable, .accountChanged, .quota, .failed:
             phase = .failed
         case .disabled, .idle:

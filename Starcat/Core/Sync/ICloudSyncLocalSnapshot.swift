@@ -5,7 +5,11 @@ import GRDB
 
 /// 从当前活动业务表投影白名单。SQL 中的 is_private 只是廉价预筛，真正出站还要核实 GitHub。
 enum ICloudSyncLocalSnapshot {
-    static func seed(scope: ICloudSyncScope, zone: ICloudSyncZone, in db: Database) throws {
+    static func seed(scope: ICloudSyncScope, zone: ICloudSyncZone, onlyMissing: Bool = false, in db: Database) throws {
+        // 补扫不能把已确认的本机行当新编辑，更不能复活云端墓碑或覆盖待解决的冲突。
+        let known = onlyMissing ? Set(try String.fetchAll(db, sql: """
+            SELECT record_name FROM icloud_sync_received WHERE github_user_id = ? AND icloud_user_key = ? AND zone = ?
+            """, arguments: [scope.githubUserID, scope.iCloudUserKey, zone.rawValue])) : []
         let values: [ICloudSyncPayload]
         switch zone {
         case .searchHistory: values = try SearchHistory.fetchAll(db).map(ICloudSyncProjection.search)
@@ -38,7 +42,7 @@ enum ICloudSyncLocalSnapshot {
             values = payloads
         }
         let encoder = JSONEncoder()
-        for value in values {
+        for value in values where !known.contains(value.recordName) {
             let record = value.recordName.split(separator: ":", maxSplits: 1)
             try db.execute(sql: """
                 INSERT OR IGNORE INTO icloud_sync_dirty (github_user_id, icloud_user_key, kind, business_key, change_id, is_deleted, is_automatic, payload)

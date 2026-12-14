@@ -315,6 +315,66 @@ struct ICloudSyncRuntimeTests {
         #expect(await fixture.transport.userPulls == calls)
     }
 
+    @Test("启动本轮结束后，标签写入和同键修改独立触发自动同步")
+    func localCommitWakesSync() async throws {
+        let fixture = try Fixture()
+        try await fixture.bind()
+        let runtime = fixture.runtime
+        runtime.authenticatedSessionChanged()
+        defer { runtime.stopObservingSystem() }
+        try await waitUntil { runtime.status.lastSuccess != nil }
+        let tags = GRDBTagRepository(database: fixture.database)
+        var label = Starcat.Tag(id: "auto", name: "local", color: nil, icon: nil, sortOrder: 0,
+                                isPreset: false, parentId: nil, createdAt: "fixture", updatedAt: "fixture")
+        try await tags.create(label)
+        label.name = "edited"
+        try await tags.update(label)
+        try await waitUntil { await fixture.transport.savedRecords == 1 && runtime.status.phase == .idle }
+        #expect(try await runtime.readStatus().pendingCount == 0)
+        #expect(await fixture.transport.userPulls == 2)
+    }
+
+    @Test("不可访问的关联保留并显示部分成功，只有手动重试复查，同一仓库只复查一次")
+    func blockedAccessAndExplicitRecovery() async throws {
+        let fixture = try Fixture()
+        try await fixture.bind()
+        let runtime = fixture.runtime
+        try await fixture.database.writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO repos (id, owner, name, full_name, html_url)
+                VALUES (10, 'fixture', 'unavailable', 'fixture/unavailable', 'https://github.com/fixture/unavailable');
+                INSERT INTO tags (id, name, created_at, updated_at) VALUES ('parent', 'Label', 'd', 'd');
+                INSERT INTO repo_tags (repo_id, tag_id, created_at) VALUES (10, 'parent', 'd');
+                INSERT INTO repo_notes (repo_id, status) VALUES (10, 'read');
+                UPDATE repos SET access_state = 'unavailable', access_reason = '404' WHERE id = 10;
+                """)
+        }
+        try await runtime.retry(recheckAccess: false)
+        try await runtime.retry(recheckAccess: false)
+        #expect(fixture.checkedRepositories.isEmpty)
+        let partial = runtime.status
+        #expect(partial.phase == .partial)
+        #expect(partial.lastTransfer != nil && partial.lastSuccess == nil)
+        #expect(partial.pendingCount == 2 && partial.uploadCount == 0 && partial.conflictCount == 0)
+        #expect(Set(partial.waiting.map(\.kind)) == ["repo-tag", "reading-status"])
+        #expect(partial.waiting.allSatisfy { $0.needsAccess && $0.repoName == "fixture/unavailable" })
+        let json = String(decoding: try JSONEncoder().encode(partial), as: UTF8.self)
+        #expect(json.contains("\"waiting_count\":2") && json.contains("\"upload_count\":0"))
+        #expect(!json.contains("unavailable") && !json.contains("parent") && !json.contains("repo-tag"))
+        #expect(await fixture.transport.savedRecords == 1)
+
+        fixture.appleID = "other"
+        await #expect(throws: ICloudSyncRuntime.Failure.accountChanged) { try await runtime.retry() }
+        #expect(fixture.checkedRepositories.isEmpty)
+        fixture.appleID = "icloud-test-A"
+        fixture.restoreAccess = true
+        try await runtime.retry()
+        #expect(fixture.checkedRepositories == [10])
+        #expect(runtime.status.phase == .idle && runtime.status.lastSuccess != nil)
+        #expect(runtime.status.pendingCount == 0 && runtime.status.waiting.isEmpty)
+        #expect(await fixture.transport.savedRecords == 3)
+    }
+
     /// 合成回调在 App 所有的独立 Task 中完成，轮询只用于等测试的可观察条件。
     private func waitUntil(_ condition: @MainActor () async throws -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
@@ -347,6 +407,8 @@ private final class Fixture {
     var appleID = "icloud-test-A"
     var githubChecks = 0
     var appleChecks = 0
+    var checkedRepositories: [Int64] = []
+    var restoreAccess = false
     lazy var runtime = makeRuntime()
 
     init() throws { database = try InMemoryDatabaseManager(userId: 1) }
@@ -372,7 +434,18 @@ private final class Fixture {
                 self.githubChecks += 1
                 return try #require(self.githubID)
             }, hasCloudPro: hasCloudPro ?? { [weak self] in self?.pro == true },
-            refreshCloudProBeforeEnable: refreshCloudProBeforeEnable, repository: { _ in nil }, activate: { [database] scope, startingData in
+            refreshCloudProBeforeEnable: refreshCloudProBeforeEnable, repository: { [weak self] id in
+                guard self?.restoreAccess == true else { return nil }
+                return ICloudSyncProjection.PublicRepository(verifiedResponse: .iCloudFixture(id: id))
+            }, recheckRepository: { [weak self] id in
+                guard let self else { throw CancellationError() }
+                self.checkedRepositories.append(id)
+                if self.restoreAccess {
+                    try await self.database.writer.write { db in
+                        try db.execute(sql: "UPDATE repos SET access_state = 'accessible' WHERE id = ?", arguments: [id])
+                    }
+                }
+            }, activate: { [database] scope, startingData in
                 let id = database.currentUserId
                 try await database.writer.write { db in
                     try ICloudLocalBusinessScope.activateAndEnable(scope, startingData: startingData, currentGitHubID: id, in: db)
@@ -396,6 +469,7 @@ private actor RuntimeTransport: ICloudSyncTransport {
     private var heldPage: CheckedContinuation<Void, Never>?
     private var shouldHoldSecondSave = false
     private var saveCount = 0
+    var savedRecords: Int { saveCount }
     private var heldSave: CheckedContinuation<Void, Never>?
 
     func setFailure(_ code: CKError.Code?, retryAfter: Double? = nil) {
