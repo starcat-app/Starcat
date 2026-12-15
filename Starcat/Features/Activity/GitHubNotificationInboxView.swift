@@ -33,6 +33,7 @@ struct GitHubNotificationInboxView: View {
     @Environment(AppDependencies.self) private var dependencies
     @Environment(AuthSession.self) private var authSession
     @Environment(\.locale) private var locale
+    @Environment(\.starcatInterfaceScale) private var interfaceScale
 
     @Binding var selectedItem: ActivityItem?
 
@@ -196,7 +197,7 @@ struct GitHubNotificationInboxView: View {
 
             if let text = toolbarSyncDescription {
                 AdaptiveToolbarStatusText(text: text)
-                    .font(.caption)
+                    .font(interfaceScale.font(.caption))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -800,8 +801,6 @@ enum GitHubNotificationTimelineLibraryState {
 }
 
 private enum GitHubNotificationTimelineMetrics {
-    /// `HH:mm` 下一行还要排 Open / Closed / Merged，40pt 会裁 `Closed`。
-    static let stampWidth: CGFloat = 52
     static let railWidth: CGFloat = 12
     static let leadingPadding: CGFloat = 10
     static let stampSpacing: CGFloat = 8
@@ -809,8 +808,13 @@ private enum GitHubNotificationTimelineMetrics {
     static let rowMinHeight: CGFloat = 56
     static let rowCornerRadius: CGFloat = 8
 
-    static var railLeadingInset: CGFloat {
-        leadingPadding + stampWidth + stampSpacing
+    /// 时间和状态拥有固定列宽，档位放大时分组标题、正文和连续轴线共用同一位置。
+    static func stampWidth(scale: InterfaceScale) -> CGFloat {
+        scale.scaled(60)
+    }
+
+    static func railLeadingInset(scale: InterfaceScale) -> CGFloat {
+        leadingPadding + stampWidth(scale: scale) + stampSpacing
     }
 }
 
@@ -971,14 +975,16 @@ private struct GitHubNotificationTimelineHeader: View {
     let titleKey: String
     let isFirst: Bool
 
+    @Environment(\.starcatInterfaceScale) private var interfaceScale
+
     var body: some View {
         HStack(alignment: .center, spacing: GitHubNotificationTimelineMetrics.stampSpacing) {
             Color.clear
-                .frame(width: GitHubNotificationTimelineMetrics.stampWidth)
+                .frame(width: GitHubNotificationTimelineMetrics.stampWidth(scale: interfaceScale))
             Color.clear
                 .frame(width: GitHubNotificationTimelineMetrics.railWidth)
             Text(LocalizedStringKey(titleKey))
-                .font(.callout.weight(.semibold))
+                .font(interfaceScale.font(.bodyEmphasis, weight: .semibold))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
@@ -1000,7 +1006,7 @@ private struct GitHubNotificationTimelineHeader: View {
                     width: GitHubNotificationTimelineMetrics.railWidth,
                     height: proxy.size.height
                 )
-                .offset(x: GitHubNotificationTimelineMetrics.railLeadingInset)
+                .offset(x: GitHubNotificationTimelineMetrics.railLeadingInset(scale: interfaceScale))
             }
         }
     }
@@ -1017,13 +1023,14 @@ private struct GitHubNotificationTimelineRow: View {
     let isLastInTimeline: Bool
     let onSelect: () -> Void
     @Environment(\.locale) private var locale
+    @Environment(\.starcatInterfaceScale) private var interfaceScale
 
     var body: some View {
         Button(action: onSelect) {
             HStack(alignment: .top, spacing: GitHubNotificationTimelineMetrics.stampSpacing) {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(verbatim: stamp)
-                        .font(.caption.weight(.medium).monospacedDigit())
+                        .font(interfaceScale.font(.caption, weight: .medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                     if let issueState = display.issueState {
                         GitHubNotificationIssueStateBadge(
@@ -1035,7 +1042,7 @@ private struct GitHubNotificationTimelineRow: View {
                         GitHubNotificationLibraryStateBadge(state: libraryState)
                     }
                 }
-                .frame(width: GitHubNotificationTimelineMetrics.stampWidth, alignment: .trailing)
+                .frame(width: GitHubNotificationTimelineMetrics.stampWidth(scale: interfaceScale), alignment: .trailing)
                 .padding(.top, 3)
 
                 Color.clear
@@ -1061,12 +1068,12 @@ private struct GitHubNotificationTimelineRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .top, spacing: 8) {
                         Text(verbatim: display.headline)
-                            .font(.subheadline.weight(display.unread ? .semibold : .regular))
+                            .font(interfaceScale.font(.rowTitle, weight: display.unread ? .semibold : .regular))
                             .foregroundStyle(.primary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 4)
-                        GitHubNotificationReasonChip(chip: display.chip)
+                        GitHubNotificationReasonChip(chip: display.chip, font: interfaceScale.font(.captionStrong))
                     }
 
                     HStack(spacing: 6) {
@@ -1079,7 +1086,7 @@ private struct GitHubNotificationTimelineRow: View {
                             )
                         }
                         Text(verbatim: caption)
-                            .font(.callout)
+                            .font(interfaceScale.font(.bodyEmphasis, weight: .regular))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -1087,7 +1094,7 @@ private struct GitHubNotificationTimelineRow: View {
 
                     if let snippet {
                         Text(verbatim: snippet)
-                            .font(.callout)
+                            .font(interfaceScale.font(.bodyEmphasis, weight: .regular))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -1112,7 +1119,7 @@ private struct GitHubNotificationTimelineRow: View {
                         width: GitHubNotificationTimelineMetrics.railWidth,
                         height: proxy.size.height
                     )
-                    .offset(x: GitHubNotificationTimelineMetrics.railLeadingInset)
+                    .offset(x: GitHubNotificationTimelineMetrics.railLeadingInset(scale: interfaceScale))
                 }
             }
         }
@@ -1212,11 +1219,12 @@ private struct GitHubNotificationTimelineRail: View {
 /// 时间线 / 顶栏的主体类型 chip：Issue 橙、PR 紫、其余安静灰。Mention 不在这里重复。
 struct GitHubNotificationReasonChip: View {
     let chip: GitHubNotificationChip
+    var font: Font = .caption2.weight(.semibold)
     @Environment(\.locale) private var locale
 
     var body: some View {
         Text(verbatim: GitHubNotificationMapper.chipTitle(for: chip, locale: locale))
-            .font(.caption2.weight(.semibold))
+            .font(font)
             .foregroundStyle(tint)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
@@ -1255,10 +1263,11 @@ struct GitHubNotificationIssueStateBadge: View {
     var isPullRequest: Bool = false
     var style: Style = .chip
     @Environment(\.locale) private var locale
+    @Environment(\.starcatInterfaceScale) private var interfaceScale
 
     var body: some View {
         Text(verbatim: GitHubNotificationMapper.issueStateTitle(state: state, locale: locale))
-            .font(.caption2.weight(.semibold))
+            .font(style == .stamp ? interfaceScale.font(.captionStrong) : .caption2.weight(.semibold))
             .foregroundStyle(tint)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
@@ -1290,14 +1299,15 @@ struct GitHubNotificationIssueStateBadge: View {
     }
 }
 
-/// Star / Unstar / Fork 时间列：已入库绿、未入库灰。文案短，避免撑破 52pt。
+/// Star / Unstar / Fork 的入库状态共享时间列字号。
 struct GitHubNotificationLibraryStateBadge: View {
     let state: LibraryState
     @Environment(\.locale) private var locale
+    @Environment(\.starcatInterfaceScale) private var interfaceScale
 
     var body: some View {
         Text(verbatim: GitHubNotificationMapper.libraryStateStampTitle(state: state, locale: locale))
-            .font(.caption2.weight(.semibold))
+            .font(interfaceScale.font(.captionStrong))
             .foregroundStyle(tint)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
