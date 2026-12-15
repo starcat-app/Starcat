@@ -130,7 +130,8 @@ private final class RepoCardTableCell<Content: View>: NSTableCellView {
     override func layout() {
         super.layout()
         let insets = Self.cardInsets
-        host.frame = bounds.insetBy(dx: insets.left, dy: insets.top)
+        let contentFrame = bounds.insetBy(dx: insets.left, dy: insets.top)
+        if host.frame != contentFrame { host.frame = contentFrame }
     }
 }
 
@@ -454,8 +455,8 @@ private struct RepoCardTableBridge<Row, ID: Hashable & Sendable, Content: View>:
                     scroll.animator().alphaValue = 1
                 }
             }
-            if let anchor = visibleAnchor() { viewport.save(anchor) }
             let visible = visibleRows()
+            if let anchor = visibleAnchor(in: visible) { viewport.save(anchor) }
             updateChrome(visible: visible, input: input)
             prefetch(visible: visible, input: input, scroll: scroll)
         }
@@ -496,11 +497,16 @@ private struct RepoCardTableBridge<Row, ID: Hashable & Sendable, Content: View>:
         }
 
         private func visibleAnchor() -> RepoCardScrollAnchor? {
+            visibleAnchor(in: visibleRows())
+        }
+
+        private func visibleAnchor(in rows: Range<Int>) -> RepoCardScrollAnchor? {
             guard let scroll, scroll.window != nil, let snapshot = viewport.snapshot else { return nil }
-            let candidates = visibleRows().compactMap { index -> RepoCardScrollAnchor.Candidate? in
+            let bounds = scroll.documentVisibleRect
+            let candidates = rows.compactMap { index -> RepoCardScrollAnchor.Candidate? in
                 guard snapshot.ids.indices.contains(index), !tableView(table, isGroupRow: index) else { return nil }
                 return .init(id: snapshot.ids[index], offset: RepoCardScrollAnchor.Candidate.offset(
-                    row: table.rect(ofRow: index), viewport: scroll.documentVisibleRect, isFlipped: true
+                    row: table.rect(ofRow: index), viewport: bounds, isFlipped: true
                 ))
             }
             return candidates.isEmpty ? nil : .init(candidates: candidates)

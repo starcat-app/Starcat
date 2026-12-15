@@ -3047,6 +3047,7 @@ private struct ManageRepoRowContent: View {
             hasAISummary: aiSummaryAvailability.contains(repo.id),
             hasNote: noteAvailability.contains(repo.id)
         )
+        .equatable()
     }
 
     /// 与 `HomeViewModel.isKnowledgeLibrarySelection` 对齐：侧栏「知识库」+ 系统集合 library。

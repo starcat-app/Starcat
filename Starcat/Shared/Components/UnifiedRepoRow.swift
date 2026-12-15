@@ -108,7 +108,7 @@ import SwiftUI
 ///
 /// 入参 `RepoCardViewData` 由各场景 ViewModel 通过
 /// `Repo.asCardData()` / `StarcatRepoCardDTO.asCardData(registry:badge:)` 适配生成。
-struct UnifiedRepoRow: View {
+struct UnifiedRepoRow: View, Equatable {
 
     /// Weekly 期号 chip 的薰衣草紫，#9F80DB。
     ///
@@ -197,6 +197,23 @@ struct UnifiedRepoRow: View {
         self.selectionNamespace = selectionNamespace
         self.linuxDoBadgeSource = linuxDoBadgeSource
         self.xProjectsEvidence = xProjectsEvidence
+    }
+
+    /// 已挂载的卡片按展示输入比较。字号、主题和可观察环境仍由 SwiftUI 独立刷新。
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.card == rhs.card &&
+        lhs.isSelected == rhs.isSelected &&
+        lhs.isPinned == rhs.isPinned &&
+        lhs.semanticHit == rhs.semanticHit &&
+        lhs.semanticScoreFormatKey == rhs.semanticScoreFormatKey &&
+        lhs.showLibraryBadge == rhs.showLibraryBadge &&
+        lhs.showReadStatusBadge == rhs.showReadStatusBadge &&
+        lhs.hasAISummary == rhs.hasAISummary &&
+        lhs.hasNote == rhs.hasNote &&
+        lhs.trailingReservedWidth == rhs.trailingReservedWidth &&
+        lhs.selectionNamespace == rhs.selectionNamespace &&
+        lhs.linuxDoBadgeSource == rhs.linuxDoBadgeSource &&
+        lhs.xProjectsEvidence == rhs.xProjectsEvidence
     }
 
     var body: some View {
