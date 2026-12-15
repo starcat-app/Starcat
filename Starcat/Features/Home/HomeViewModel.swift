@@ -2229,16 +2229,20 @@ final class HomeViewModel {
         userSmartCollections.first { $0.id == id }
     }
 
-    /// 返回某个 repo 已绑定的用户标签，供 Smart Collections 右栏卡片做只读展示。
-    ///
-    /// 这里故意不暴露 `repoTagsMap` 本体：右栏只需要显示名称 / 颜色 / 图标，
-    /// 不应该获得可变映射或依赖内部 tagId 集合结构，避免浏览面板反向污染筛选状态。
-    func tags(for repoId: Int64) -> [Tag] {
-        let ids = repoTagsMap[repoId] ?? []
-        guard !ids.isEmpty else { return [] }
-        return tags
-            .filter { ids.contains($0.id) }
-            .sorted { $0.sortOrder == $1.sortOrder ? $0.name < $1.name : $0.sortOrder < $1.sortOrder }
+    /// 一批卡片共用标签索引，排序只处理该仓已绑定的标签，同名同序保留原标签顺序。
+    func smartCollectionCardTags(for repos: [Repo]) -> [Int64: [Tag]] {
+        let tagsByID = Dictionary(uniqueKeysWithValues: tags.enumerated().map { ($0.element.id, $0) })
+        return repos.reduce(into: [:]) { result, repo in
+            guard let ids = repoTagsMap[repo.id], !ids.isEmpty else { return }
+            let matches = ids.compactMap { tagsByID[$0] }.sorted { lhs, rhs in
+                if lhs.element.sortOrder != rhs.element.sortOrder {
+                    return lhs.element.sortOrder < rhs.element.sortOrder
+                }
+                if lhs.element.name != rhs.element.name { return lhs.element.name < rhs.element.name }
+                return lhs.offset < rhs.offset
+            }
+            result[repo.id] = matches.map(\.element)
+        }
     }
 
     /// 规则摘要格式化上下文（tag id → 显示名）。

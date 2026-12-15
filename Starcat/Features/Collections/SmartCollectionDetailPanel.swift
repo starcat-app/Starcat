@@ -12,7 +12,7 @@
 //
 //  - 右栏顶区与 Manage `manageFilterBar` 同构：`.navigationTitle` / `.navigationSubtitle` +
 //    规则行 + Divider + ScrollView（卡片区），不靠黑色 safeArea 遮挡。
-//  - Footer / 头图健康徽章：卡片 `onAppear` 才批量查 GRDB，避免为视口外卡片提前查询 health。
+//  - 分页与 Health 共用卡片实际进入视口的信号，停滚后只批量查询仍可见的 Health。
 //
 
 import SwiftUI
@@ -26,6 +26,7 @@ private final class SmartCollectionCardItem: Identifiable {
     let repo: Repo
     /// topics JSON 只在快照创建时解析一次，避免卡片 body 重算时重复解码。
     let topics: [String]
+    let pushedAt: Date?
     /// 在筛选结果中的原始索引；瀑布流分列后仍用它判断是否进入统一预取窗口。
     let paginationIndex: Int
     let status: RepoStatus
@@ -47,6 +48,7 @@ private final class SmartCollectionCardItem: Identifiable {
     ) {
         self.repo = repo
         self.topics = topics
+        self.pushedAt = repo.pushedAt.flatMap { ISO8601DateFormatter.shared.date(from: $0) }
         self.paginationIndex = paginationIndex
         self.status = status
         self.userTags = userTags
@@ -56,17 +58,19 @@ private final class SmartCollectionCardItem: Identifiable {
     }
 }
 
+/// 可见变化由滚动驱动，只有预取边界变化才需要通知 SwiftUI 重新计算容器。
+private final class SmartCollectionCardVisibility {
+    var ids: Set<Int64> = []
+}
+
 struct SmartCollectionDetailPanel: View {
     @Environment(HomeViewModel.self) private var viewModel
     @Environment(AppDependencies.self) private var dependencies
 
     @State private var healthSnapshots: [Int64: RepoHealthSnapshot] = [:]
-    /// 已尝试过加载（含 DB 无记录），防止滚动反复 onAppear 打 GRDB。
+    /// 已尝试过加载（含 DB 无记录），防止同一张卡反复进入视口时查询 GRDB。
     @State private var healthResolvedRepoIDs: Set<Int64> = []
-    @State private var pendingHealthRepoIDs: Set<Int64> = []
-    @State private var healthLoadInFlightIDs: Set<Int64> = []
-    /// 当前实际在视口附近的卡片。快速滚动时只收集 ID，停止后再查询 Health。
-    @State private var visibleHealthRepoIDs: Set<Int64> = []
+    @State private var visibility = SmartCollectionCardVisibility()
     @State private var isLoadingHealth = false
     @State private var isScrollActive = false
     @State private var isRuleExpanded = false
@@ -77,6 +81,8 @@ struct SmartCollectionDetailPanel: View {
     @State private var masonryItemsByID: [Int64: SmartCollectionCardItem] = [:]
     @State private var masonryItemCount = 0
     @State private var masonryColumnCount = 0
+    @State private var masonryItemsRevision: Int?
+    @State private var paginationVisibleIndex = -1
     @State private var loadHealthTask: Task<Void, Never>?
 
     private static let healthLoadDebounce: Duration = .milliseconds(80)
@@ -135,11 +141,10 @@ struct SmartCollectionDetailPanel: View {
                     }
             }
         }
-        .task(id: viewModel.itemsRevision) {
-            resetHealthCache()
-            refreshMasonryLayout()
+        .onChange(of: viewModel.itemsRevision, initial: true) { _, revision in
+            if revision != masonryItemsRevision { refreshMasonryLayout() }
         }
-        // append 只处理新页；完整结果替换由 itemsRevision 上面的 task 负责重建。
+        // append 只处理新页；完整结果替换由 itemsRevision 负责重建。
         .onChange(of: viewModel.items.count) { oldCount, newCount in
             updateMasonryItems(oldCount: oldCount, newCount: newCount)
         }
@@ -151,6 +156,10 @@ struct SmartCollectionDetailPanel: View {
         }
         .onChange(of: viewModel.selection) { _, _ in
             isRuleExpanded = false
+        }
+        .onDisappear {
+            cancelHealthLoad()
+            isScrollActive = false
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -172,6 +181,7 @@ struct SmartCollectionDetailPanel: View {
             )
             .frame(maxWidth: .infinity, minHeight: 260)
         } else {
+            let revision = masonryItemsRevision
             SmartCollectionMasonryStack(
                 columns: masonryColumns,
                 spacing: Self.cardSpacing
@@ -179,29 +189,26 @@ struct SmartCollectionDetailPanel: View {
                 SmartCollectionRepoCard(
                     item: item,
                     chipAvailableWidth: chipAvailableWidth,
-                    isScrollActive: isScrollActive
+                    isScrollActive: isScrollActive,
+                    onVisibilityChange: { setCardVisibility($0, id: item.id) }
                 )
                     .contentShape(Rectangle())
                     .onTapGesture {
                         viewModel.selectedRepoID = item.id
                     }
-                    .onAppear {
-                        requestHealthLoad(for: item.id)
-                    }
                     .onDisappear {
-                        markHealthCardInvisible(item.id)
+                        setCardVisibility(false, id: item.id)
                     }
-                    // 卡片索引与数量都来自 HomeViewModel 当前页，避免瀑布流快速滚动跨过预取边界。
-                    .automaticListPagination(
-                        appearingIndex: item.paginationIndex,
-                        visibleItemCount: repos.count,
-                        loadedItemCount: viewModel.items.count,
-                        hasMore: viewModel.hasMore,
-                        isLoading: viewModel.isAutomaticPaginationLoading,
-                        identity: paginationIdentity
-                    ) {
-                        viewModel.loadMoreIfNeeded()
-                    }
+            }
+            .automaticListPagination(
+                appearingIndex: paginationVisibleIndex,
+                visibleItemCount: repos.count,
+                loadedItemCount: repos.count,
+                hasMore: viewModel.hasMore,
+                isLoading: viewModel.isAutomaticPaginationLoading,
+                identity: paginationIdentity
+            ) {
+                if revision == viewModel.itemsRevision { viewModel.loadMoreIfNeeded() }
             }
             // 数据库首屏不足可见窗口时主动补页；满屏与快速到底仍汇入同一 ViewModel 防重入入口。
             .automaticListPaginationFill(
@@ -211,7 +218,7 @@ struct SmartCollectionDetailPanel: View {
                 isLoading: viewModel.isAutomaticPaginationLoading,
                 identity: paginationIdentity
             ) {
-                viewModel.loadMoreIfNeeded()
+                if revision == viewModel.itemsRevision { viewModel.loadMoreIfNeeded() }
             }
         }
     }
@@ -334,15 +341,23 @@ struct SmartCollectionDetailPanel: View {
     /// 完整结果身份变化时重建卡片快照。分页 append、Health 和选中态走下方局部更新路径，
     /// 避免滚动越深时每次状态变化都重新扫描全部已加载卡片。
     private func refreshMasonryLayout() {
+        if masonryItemsRevision != viewModel.itemsRevision {
+            cancelHealthLoad()
+            healthSnapshots = [:]
+            healthResolvedRepoIDs = []
+            masonryItemsRevision = viewModel.itemsRevision
+        }
         guard !repos.isEmpty else {
             masonryColumns = []
             masonryItemsByID = [:]
             masonryItemCount = 0
             masonryColumnCount = columnCount(for: contentWidth)
+            visibility.ids.removeAll()
+            updateVisiblePaginationIndex()
             return
         }
 
-        let tagsByRepoID = Self.tagsByRepoID(for: repos, viewModel: viewModel)
+        let tagsByRepoID = viewModel.smartCollectionCardTags(for: repos)
         let selectedID = viewModel.selectedRepoID
         let collectionKind = activeSystemCollectionKind
         let items = repos.enumerated().map { index, repo in
@@ -363,11 +378,16 @@ struct SmartCollectionDetailPanel: View {
         masonryItemsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
         masonryItemCount = items.count
         masonryColumnCount = count
+        visibility.ids = visibility.ids.filter { masonryItemsByID[$0] != nil }
+        updateVisiblePaginationIndex()
+        scheduleHealthLoad()
     }
 
-    /// HomeViewModel 每页追加 40 条时只创建新增卡片；旧卡片及其 SwiftUI 身份保持不变。
+    /// 只为新增页创建卡片。结构代次和数量可能在同一帧改变，整批替换只提交一次。
     private func updateMasonryItems(oldCount: Int, newCount: Int) {
-        guard newCount > oldCount,
+        if masonryItemsRevision == viewModel.itemsRevision, masonryItemCount == newCount { return }
+        guard masonryItemsRevision == viewModel.itemsRevision,
+              newCount > oldCount,
               oldCount == masonryItemCount,
               masonryColumnCount == columnCount(for: contentWidth),
               masonryColumns.count == masonryColumnCount else {
@@ -377,7 +397,7 @@ struct SmartCollectionDetailPanel: View {
 
         let newRepos = Array(repos.dropFirst(oldCount))
         guard !newRepos.isEmpty else { return }
-        let tagsByRepoID = Self.tagsByRepoID(for: newRepos, viewModel: viewModel)
+        let tagsByRepoID = viewModel.smartCollectionCardTags(for: newRepos)
         let selectedID = viewModel.selectedRepoID
         let collectionKind = activeSystemCollectionKind
         let newItems = newRepos.enumerated().map { offset, repo in
@@ -401,6 +421,7 @@ struct SmartCollectionDetailPanel: View {
             masonryItemsByID[item.id] = item
         }
         masonryItemCount = newCount
+        updateVisiblePaginationIndex()
     }
 
     /// 连续 resize 时仅在列数真的变化后重新分列；同列数下只让卡片接收新的可用宽度。
@@ -409,7 +430,11 @@ struct SmartCollectionDetailPanel: View {
         let newCount = columnCount(for: newWidth)
         guard oldCount != newCount || masonryColumnCount != newCount else { return }
 
-        let items = masonryColumns.flatMap { $0 }.sorted { $0.paginationIndex < $1.paginationIndex }
+        guard masonryItemsRevision == viewModel.itemsRevision, masonryItemCount == repos.count else {
+            refreshMasonryLayout()
+            return
+        }
+        let items = repos.compactMap { masonryItemsByID[$0.id] }
         let columns = SmartCollectionMasonryDistribution.distribute(items, columnCount: newCount)
         masonryColumns = columns
         masonryColumnCount = newCount
@@ -444,36 +469,30 @@ struct SmartCollectionDetailPanel: View {
         )
     }
 
-    /// 批量预取 tags，避免在 SwiftUI body 里对每张卡重复 filter 全量 tags 数组。
-    private static func tagsByRepoID(for repos: [Repo], viewModel: HomeViewModel) -> [Int64: [Tag]] {
-        Dictionary(uniqueKeysWithValues: repos.map { ($0.id, viewModel.tags(for: $0.id)) })
-    }
-
-    private func resetHealthCache() {
-        healthSnapshots = [:]
-        healthResolvedRepoIDs = []
-        pendingHealthRepoIDs = []
-        healthLoadInFlightIDs = []
-        visibleHealthRepoIDs = []
+    private func cancelHealthLoad() {
         loadHealthTask?.cancel()
         loadHealthTask = nil
+        isLoadingHealth = false
     }
 
-    /// 卡片进入视口时登记 Health 需求。滚动期间不访问 GRDB，也不写 SwiftUI 列表状态；
-    /// 停止后只为仍在视口附近的卡片批量查询，避免快速滚动触发连续全树 diff。
-    private func requestHealthLoad(for repoID: Int64) {
-        visibleHealthRepoIDs.insert(repoID)
-        guard healthSnapshots[repoID] == nil,
-              !healthResolvedRepoIDs.contains(repoID),
-              !healthLoadInFlightIDs.contains(repoID) else { return }
-        pendingHealthRepoIDs.insert(repoID)
-        guard !isScrollActive else { return }
+    /// 每张卡只上报可见性，容器更新分页边界，避免每次追加让已挂载卡片各自比较分页身份。
+    private func setCardVisibility(_ isVisible: Bool, id repoID: Int64) {
+        if !isVisible {
+            guard visibility.ids.remove(repoID) != nil else { return }
+            updateVisiblePaginationIndex()
+            return
+        }
+        guard masonryItemsByID[repoID] != nil, visibility.ids.insert(repoID).inserted else { return }
+        updateVisiblePaginationIndex()
         scheduleHealthLoad()
     }
 
-    private func markHealthCardInvisible(_ repoID: Int64) {
-        visibleHealthRepoIDs.remove(repoID)
-        pendingHealthRepoIDs.remove(repoID)
+    private func updateVisiblePaginationIndex() {
+        let lastVisible = visibility.ids.lazy.compactMap { self.masonryItemsByID[$0]?.paginationIndex }.max() ?? -1
+        let index = ListPaginationPolicy.shouldPrefetch(
+            appearingIndex: lastVisible, itemCount: repos.count, hasMore: true
+        ) ? lastVisible : -1
+        if paginationVisibleIndex != index { paginationVisibleIndex = index }
     }
 
     private func updateScrollPhase(_ phase: ScrollPhase) {
@@ -481,61 +500,47 @@ struct SmartCollectionDetailPanel: View {
         guard isActive != isScrollActive else { return }
         isScrollActive = isActive
 
-        if isActive {
-            loadHealthTask?.cancel()
-            loadHealthTask = nil
-            return
-        }
-
-        pendingHealthRepoIDs.formUnion(visibleHealthRepoIDs.filter { repoID in
-            healthSnapshots[repoID] == nil
-                && !healthResolvedRepoIDs.contains(repoID)
-                && !healthLoadInFlightIDs.contains(repoID)
-        })
-        scheduleHealthLoad()
+        if isActive { cancelHealthLoad() } else { scheduleHealthLoad() }
     }
 
+    /// 一个停滚窗口合并一次查询。开始读取时重新取视口，换集、换号与继续滚动取消旧窗口。
     private func scheduleHealthLoad() {
-        guard !isScrollActive, !pendingHealthRepoIDs.isEmpty else { return }
-        loadHealthTask?.cancel()
+        guard !isScrollActive, loadHealthTask == nil,
+              !visibility.ids.isSubset(of: healthResolvedRepoIDs),
+              let revision = masonryItemsRevision else { return }
         loadHealthTask = Task { @MainActor in
             try? await Task.sleep(for: Self.healthLoadDebounce)
             guard !Task.isCancelled else { return }
-            await flushPendingHealthLoads()
-        }
-    }
+            guard revision == viewModel.itemsRevision else {
+                loadHealthTask = nil
+                return
+            }
+            let missing = visibility.ids.subtracting(healthResolvedRepoIDs)
+            guard !missing.isEmpty else {
+                loadHealthTask = nil
+                return
+            }
+            isLoadingHealth = true
+            var didLoad = false
+            defer {
+                if !Task.isCancelled {
+                    loadHealthTask = nil
+                    isLoadingHealth = false
+                    if didLoad { scheduleHealthLoad() }
+                }
+            }
 
-    private func flushPendingHealthLoads() async {
-        guard !isScrollActive else { return }
-        let ids = Array(pendingHealthRepoIDs.intersection(visibleHealthRepoIDs))
-        pendingHealthRepoIDs.subtract(ids)
-        await loadHealthSnapshots(for: ids)
-    }
-
-    /// 只查询缓存中缺失且尚未尝试过的 repo id；滚动 onAppear 驱动，不随分页预取。
-    private func loadHealthSnapshots(for ids: [Int64]) async {
-        let missing = ids.filter {
-            healthSnapshots[$0] == nil
-                && !healthResolvedRepoIDs.contains($0)
-                && !healthLoadInFlightIDs.contains($0)
-        }
-        guard !missing.isEmpty else { return }
-
-        healthLoadInFlightIDs.formUnion(missing)
-        isLoadingHealth = true
-        defer {
-            healthLoadInFlightIDs.subtract(missing)
-            isLoadingHealth = !healthLoadInFlightIDs.isEmpty
-        }
-
-        do {
-            let loaded = try await dependencies.repoHealthRepository.snapshots(for: missing)
-            guard !Task.isCancelled else { return }
-            healthSnapshots.merge(loaded) { _, new in new }
-            healthResolvedRepoIDs.formUnion(missing)
-            applyHealthSnapshots(loaded)
-        } catch {
-            AppLog.database.warning("Smart Collection detail health load failed: \(error.localizedDescription, privacy: .public)")
+            do {
+                let loaded = try await dependencies.repoHealthRepository.snapshots(for: Array(missing))
+                guard !Task.isCancelled, revision == viewModel.itemsRevision else { return }
+                healthSnapshots.merge(loaded) { _, new in new }
+                healthResolvedRepoIDs.formUnion(missing)
+                applyHealthSnapshots(loaded)
+                didLoad = true
+            } catch {
+                guard !Task.isCancelled else { return }
+                AppLog.database.warning("Smart Collection detail health load failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -545,7 +550,6 @@ struct SmartCollectionDetailPanel: View {
             masonryItemsByID[repoID]?.health = snapshot
         }
     }
-
 }
 
 private struct SmartCollectionRepoCard: View {
@@ -557,6 +561,7 @@ private struct SmartCollectionRepoCard: View {
     /// 由 panel 按列宽一次算出；卡片不得再用 GeometryReader 反向读取自身宽度。
     let chipAvailableWidth: CGFloat
     let isScrollActive: Bool
+    let onVisibilityChange: (Bool) -> Void
 
     @Environment(AppDependencies.self) private var dependencies
     @Environment(HomeViewModel.self) private var viewModel
@@ -610,7 +615,10 @@ private struct SmartCollectionRepoCard: View {
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
         // LazyVStack 会预建屏外卡片，只给真正进入视口且停稳的卡片补查。
-        .onScrollVisibilityChange(threshold: 0.1) { isVisible = $0 }
+        .onScrollVisibilityChange(threshold: 0.1) { visible in
+            isVisible = visible
+            onVisibilityChange(visible)
+        }
     }
 
     private var header: some View {
@@ -798,7 +806,7 @@ private struct SmartCollectionRepoCard: View {
 
     @ViewBuilder
     private var footer: some View {
-        let pushedAtText = relativeDate(repo.pushedAt)
+        let pushedAtText = item.pushedAt.map { RelativeTimeText.pastEvent($0, locale: locale) }
         let showsHealth = health.map { $0.fetchStatus != .failed } == true
         if showsHealth
             || (repo.isArchived && collectionKind != .unmaintained)
@@ -860,11 +868,6 @@ private struct SmartCollectionRepoCard: View {
         Capsule()
             .fill(color.opacity(max(0.22, min(score / 100, 1))))
             .frame(width: 18, height: 5)
-    }
-
-    private func relativeDate(_ iso: String?) -> String? {
-        guard let iso, let date = ISO8601DateFormatter.shared.date(from: iso) else { return nil }
-        return RelativeTimeText.pastEvent(date, locale: locale)
     }
 }
 
