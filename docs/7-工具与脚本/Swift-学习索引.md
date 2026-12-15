@@ -182,6 +182,7 @@
 | `makeNSView` / `updateNSView` | 同上 | "NSViewRepresentable lifecycle" |
 | `NSView` → `NSWindow` 桥接 | `MainWindowFrameModifier` 通过不可见 NSView 拿主窗口 | "SwiftUI access NSWindow from NSViewRepresentable" |
 | `NSHostingController` | `AboutWindowController` 把 `AboutView` 嵌进 AppKit `NSWindow` | "NSHostingController SwiftUI AppKit" |
+| `NSTableView`、`NSHostingView` | `RepoCardTable` 复用 AppKit 行并托管原 SwiftUI 仓库卡片，按实际栏宽测高 | "NSTableView view based variable row heights", "NSHostingView sizingOptions" |
 | `NSSearchField.focusRingType` | `RepoListView.ToolbarSearchFocusRingDisabler` 禁用系统搜索框外层蓝色 focus ring | "NSSearchField focusRingType NSFocusRingType" |
 | `NSOpenPanel` + `startAccessingSecurityScopedResource()` | `RepoFileBrowserViewModel` 选目录后下载文件；App Store 沙盒必须先拿到用户授权的安全作用域 | "NSOpenPanel canChooseDirectories startAccessingSecurityScopedResource" |
 

@@ -446,14 +446,11 @@ struct ReadmeStarHistoryPreviewTests {
             StarHistoryPoint(date: StarHistoryDateCodec.date(from: "2020-02-01")!, count: 11),
             StarHistoryPoint(date: StarHistoryDateCodec.date(from: "2026-09-05")!, count: 201)
         ], state: .fresh)
-        // 同一个模型实例复用两次构造：避免 now 依赖带来的比较抖动（xDomain 可能取 now）。
-        let defaultModel = StarHistoryChartRenderModel(points: snapshot.points, range: .all, repositoryCreatedAt: nil)
         let repo = Self.repo()
 
         func fingerprint(
             snapshot: StarHistorySnapshot = snapshot,
             repo: Repo = repo,
-            model: StarHistoryChartRenderModel? = nil,
             avatar: String? = nil,
             locale: String = "en",
             nowDay: Int = 20_000
@@ -461,7 +458,6 @@ struct ReadmeStarHistoryPreviewTests {
             ReadmeStarHistoryViewModel.RenderFingerprint(
                 snapshot: snapshot,
                 repo: repo,
-                model: model ?? defaultModel,
                 avatarDataURI: avatar,
                 localeIdentifier: locale,
                 nowDay: nowDay
@@ -469,6 +465,8 @@ struct ReadmeStarHistoryPreviewTests {
         }
 
         #expect(fingerprint() == fingerprint())
+        #expect(fingerprint() == fingerprint(snapshot: Self.snapshot(state: .cached)))
+        #expect(fingerprint() == fingerprint(snapshot: Self.snapshot(state: .notModified)))
         // 描述 / Topics / 星标数：手写字段清单最容易漏掉这几项，整值比较不会。
         var described = repo
         described.description = "changed"
@@ -485,8 +483,9 @@ struct ReadmeStarHistoryPreviewTests {
         #expect(fingerprint() != fingerprint(nowDay: 20_001))
         // 历史数据本身。
         #expect(fingerprint() != fingerprint(snapshot: other))
-        // 绘制序列（模型）也算输入：它决定折线。
-        #expect(fingerprint() != fingerprint(model: StarHistoryChartRenderModel(points: snapshot.points, range: .threeMonths, repositoryCreatedAt: nil)))
+        var movedCreation = repo
+        movedCreation.createdAt = "2019-01-01T00:00:00Z"
+        #expect(fingerprint() != fingerprint(repo: movedCreation))
     }
 
     @Test("切到不可见仓库再切回来，卡片必须重新生成")

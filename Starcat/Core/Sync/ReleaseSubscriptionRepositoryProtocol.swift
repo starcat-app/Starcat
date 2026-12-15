@@ -24,6 +24,9 @@ protocol ReleaseSubscriptionRepositoryProtocol: Sendable {
     /// 后台轮询用：一次拉全 → 逐个查 GitHub Release → 更新游标。
     func fetchActive() async throws -> [ReleaseSubscription]
 
+    /// 侧栏和准入只需数量，生产库使用 COUNT(*)。
+    func countActive() async throws -> Int
+
     /// 拉取所有订阅记录（含已取消订阅），用于时间线视图聚合 repo 信息。
     func fetchAll() async throws -> [ReleaseSubscription]
 
@@ -42,4 +45,10 @@ protocol ReleaseSubscriptionRepositoryProtocol: Sendable {
 
     /// 更新轮询游标（lastKnownReleaseId / lastKnownTagName / lastPolledAt）。
     func updatePollCursor(repoId: Int64, latestReleaseId: Int64?, latestTagName: String?, polledAt: Date) async throws
+}
+
+extension ReleaseSubscriptionRepositoryProtocol {
+    func countActive() async throws -> Int {
+        try await fetchActive().count
+    }
 }

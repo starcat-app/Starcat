@@ -56,10 +56,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 暂存最后一个目标，SettingsView 在 onAppear 兜底消费，避免靠固定延迟碰运气。
     private static var pendingSettingsTarget: String?
     private static weak var dependencies: AppDependencies?
+    private static var isPreparingStartupRoutes = true
+    private static var pendingStartupURLs: [URL] = []
+    private static var pendingSpotlightRepositoryID: Int64?
     private var effectiveAppearanceObservation: NSKeyValueObservation?
 
     static func configure(dependencies: AppDependencies) {
         self.dependencies = dependencies
+        isPreparingStartupRoutes = false
+        dependencies.iCloudSync.startObservingSystem()
+        if let repositoryID = pendingSpotlightRepositoryID {
+            pendingSpotlightRepositoryID = nil
+            dependencies.mainWindowNavigationDispatcher.navigate(to: .spotlightRepository(repositoryID))
+        }
+    }
+
+    /// 冷启动的 Apple Event 可能早于 SwiftUI 订阅。只在开库期间暂存，凭据参数只留在内存。
+    static func enqueueStartupURL(_ url: URL) {
+        guard isPreparingStartupRoutes else { return }
+        pendingStartupURLs.append(url)
+    }
+
+    static func takeStartupURLs() -> [URL] {
+        defer { pendingStartupURLs.removeAll() }
+        return pendingStartupURLs
+    }
+
+    static func discardStartupRoutes() {
+        isPreparingStartupRoutes = false
+        pendingStartupURLs.removeAll()
+        pendingSpotlightRepositoryID = nil
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -83,7 +109,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 settings.dockIconStyle.apply(appearance: NSApp.effectiveAppearance)
             }
         }
-        Self.dependencies?.iCloudSync.startObservingSystem()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -126,7 +151,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         continue userActivity: NSUserActivity,
         restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
     ) -> Bool {
-        Self.handleSpotlightUserActivity(
+        if Self.isPreparingStartupRoutes, Self.dependencies == nil {
+            guard let repositoryID = Self.spotlightRepositoryID(from: userActivity) else { return false }
+            Self.pendingSpotlightRepositoryID = repositoryID
+            return true
+        }
+        return Self.handleSpotlightUserActivity(
             userActivity,
             using: Self.dependencies?.mainWindowNavigationDispatcher
         )
@@ -139,18 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ userActivity: NSUserActivity,
         using dispatcher: MainWindowNavigationDispatcher?
     ) -> Bool {
-        guard userActivity.activityType == CSSearchableItemActionType else { return false }
-        guard let identifier = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
-              let repositoryID = repositoryID(fromSpotlightActivityIdentifier: identifier)
-        else {
-            let identifier = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String ?? "<missing>"
-            // GitHub repository IDs are public; logging the malformed value is necessary to diagnose
-            // OS-version-specific AppEntity identifier envelopes without exposing notes or credentials.
-            AppLog.general.warning(
-                "Core Spotlight repository activity has an invalid identifier: \(identifier, privacy: .public)"
-            )
-            return false
-        }
+        guard let repositoryID = spotlightRepositoryID(from: userActivity) else { return false }
         guard let dispatcher else {
             AppLog.general.error("Core Spotlight repository activity arrived before app dependencies were ready")
             return false
@@ -159,6 +178,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dispatcher.navigate(to: .spotlightRepository(repositoryID))
         AppLog.general.info("Core Spotlight repository activity routed to the main window")
         return true
+    }
+
+    private static func spotlightRepositoryID(from activity: NSUserActivity) -> Int64? {
+        guard activity.activityType == CSSearchableItemActionType else { return nil }
+        let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String ?? "<missing>"
+        guard let repoID = repositoryID(fromSpotlightActivityIdentifier: identifier) else {
+            AppLog.general.warning(
+                "Core Spotlight repository activity has an invalid identifier: \(identifier, privacy: .public)"
+            )
+            return nil
+        }
+        return repoID
     }
 
     private static func repositoryID(fromSpotlightActivityIdentifier identifier: String) -> Int64? {
@@ -218,7 +249,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppLog.auth.info(
             "AppDelegate: forwarding URL via NotificationCenter: scheme=\(url.scheme ?? "", privacy: .public) host=\(url.host ?? "", privacy: .public) path=\(url.path, privacy: .public)"
         )
-        // post 到主队列，让 .onReceive 在同一次 run loop 里收到
+        if Self.dependencies == nil {
+            Self.enqueueStartupURL(url)
+            return
+        }
         NotificationCenter.default.post(name: Self.incomingURLNotification, object: url)
     }
 

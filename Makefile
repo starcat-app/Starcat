@@ -101,6 +101,10 @@ build-direct: ## 构建并校验 Direct / 非 App Store Debug，不启动
 benchmark-search-content-policy: ## 只编译纯 Foundation 策略并测量，不构建或启动 App
 	@bash scripts/benchmark-search-content-policy.sh
 
+.PHONY: benchmark-repo-list
+benchmark-repo-list: ## PERF-02 只构建独立实验窗口，不启动正式客户端
+	@bash scripts/benchmark-repo-list.sh
+
 run-appstore: ## App Store / 沙盒 Debug
 	@bash scripts/run-debug-appstore.sh
 

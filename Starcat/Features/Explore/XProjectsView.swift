@@ -14,7 +14,6 @@ struct XProjectsView: View {
     @Environment(\.starcatInterfaceScale) private var interfaceScale
     @Environment(\.repoCardScrollPositions) private var scrollPositions
     @Environment(\.repoCardScrollScope) private var scrollScope
-    @Namespace private var selectionSpace
     @State private var showsFilters = false
     @State private var showsAccounts = false
     @State private var searchExpanded = false
@@ -318,38 +317,27 @@ struct XProjectsView: View {
     private func list(_ displayed: XProjectsListRequest) -> some View {
         let selection = dependencies.exploreMultiSelectionStore
         let expected = request
-        return List {
-            ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
-                let repo = row.repository
-                Button {
-                    if selection.isActive {
-                        selection.toggle(SelectionSnapshot(ghRepoId: row.id, owner: repo.owner, name: repo.name))
-                    } else {
-                        model.select(row)
-                    }
-                } label: {
-                    UnifiedRepoRow(
-                        card: repo.asCardData(
-                            registry: dependencies.starredRegistry, isInLibrary: library[row.id] == .inLibrary,
-                            openSSFScore: dependencies.openSSFScoreStore.badge(for: row.id),
-                            healthBadge: dependencies.repoHealthStore.badge(for: row.id)
-                        ),
-                        isSelected: selection.isActive ? selection.contains(ghRepoId: row.id) : model.selected?.id == row.id,
-                        selectionNamespace: selection.isActive ? nil : selectionSpace,
-                        xProjectsEvidence: row
-                    )
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .repoCardListRow(id: row.id, index: index)
+        return RepoCardTable(
+            rows: model.rows, id: \.id, query: displayed.presentationQuery,
+            selectedID: selection.isActive ? nil : model.selected?.id,
+            selectionAccent: { RepoRowSelectionStyle.accent(for: $0.repository.language) }
+        ) { row in
+            if selection.isActive {
+                selection.toggle(.init(ghRepoId: row.id, owner: row.repository.owner, name: row.repository.name))
+            } else {
+                model.select(row)
             }
+        } content: { row, _ in
+            UnifiedRepoRow(
+                card: row.repository.asCardData(
+                    registry: dependencies.starredRegistry, isInLibrary: library[row.id] == .inLibrary,
+                    openSSFScore: dependencies.openSSFScoreStore.badge(for: row.id),
+                    healthBadge: dependencies.repoHealthStore.badge(for: row.id)
+                ),
+                isSelected: selection.isActive ? selection.contains(ghRepoId: row.id) : model.selected?.id == row.id,
+                xProjectsEvidence: row
+            )
         }
-        .listStyle(.inset)
-        .repoCardListViewport(query: displayed.presentationQuery, ids: model.rows.map(\.id))
-        .alternatingRowBackgrounds()
-        .scrollContentBackground(.hidden)
         .automaticListPagination(visibleItemCount: model.rows.count, loadedItemCount: model.rows.count,
                                  hasMore: expected == model.request && model.nextOffset != nil && !model.appendFailed,
                                  isLoading: model.loading, identity: "x-projects-\(expected?.hashValue ?? 0)") {

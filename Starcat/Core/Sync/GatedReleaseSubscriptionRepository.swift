@@ -29,13 +29,17 @@ struct GatedReleaseSubscriptionRepository: ReleaseSubscriptionRepositoryProtocol
         try await base.fetchActive()
     }
 
+    func countActive() async throws -> Int {
+        try await base.countActive()
+    }
+
     func fetchAll() async throws -> [ReleaseSubscription] {
         try await base.fetchAll()
     }
 
     func subscribe(repoId: Int64, primingReleaseId: Int64?, primingTagName: String?) async throws {
         let existing = try await base.find(repoId: repoId)
-        let activeCount = try await base.fetchActive().count
+        let activeCount = try await base.countActive()
         try entitlementGate.validateReleaseSubscription(
             activeSubscriptionCount: activeCount,
             isAlreadySubscribed: existing?.isSubscribed == true

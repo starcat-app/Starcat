@@ -49,7 +49,7 @@ struct XProjectsQuery: Hashable, Sendable {
     }
 }
 
-struct XProjectsRow: Identifiable, Sendable {
+struct XProjectsRow: Identifiable, Equatable, Sendable {
     let repository: DiscoveryRepoDTO
     let authorHandle: String
     let postID: String

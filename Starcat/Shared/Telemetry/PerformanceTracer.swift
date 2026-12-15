@@ -39,6 +39,9 @@ enum PerformanceSpan: Sendable {
     case databaseOpen
     case databaseMigrate
     case accountSwitchBarrier
+    case accountSwitchDrain
+    case accountSwitchActivation
+    case accountSwitchResume
 }
 
 /// 用户交互到首帧之间的离散时间点。
@@ -46,13 +49,21 @@ enum PerformanceSpan: Sendable {
 /// 这里刻意使用固定事件名，不携带仓库、分组或搜索内容；在 Instruments 的 Points of
 /// Interest 里用相邻 requested / first_frame 事件即可量出 Sheet 呈现延迟。
 enum PerformanceEvent: Sendable {
+    case startupRequested
+    case startupWindowMounted
+    case startupSplashEffectsStarted
+    case startupSplashCompleted
+    case startupWorkspaceAvailable
     case settingsWindowRequested
     case settingsWindowFirstFrame
     case aboutWindowRequested
     case aboutWindowFirstFrame
     case repoDetailSelectionRequested
     case repoDetailFirstFrame
+    case repoDetailLibraryReady
+    case repoDetailWikiReady
     case readmeWebViewCreated
+    case readmeWebViewDocumentReady
     case readmeWebViewNavigationFinished
     case gitHubStarListAIGroupingRequested
     case gitHubStarListAIGroupingFirstFrame
@@ -177,11 +188,27 @@ final class PerformanceTracer: @unchecked Sendable {
             return "database.migrate"
         case .accountSwitchBarrier:
             return "account.switch_barrier"
+        case .accountSwitchDrain:
+            return "account.switch.drain"
+        case .accountSwitchActivation:
+            return "account.switch.activation"
+        case .accountSwitchResume:
+            return "account.switch.resume"
         }
     }
 
     private func name(for event: PerformanceEvent) -> StaticString {
         switch event {
+        case .startupRequested:
+            return "app.startup.requested"
+        case .startupWindowMounted:
+            return "app.startup.window_mounted"
+        case .startupSplashEffectsStarted:
+            return "app.startup.splash_effects_started"
+        case .startupSplashCompleted:
+            return "app.startup.splash_completed"
+        case .startupWorkspaceAvailable:
+            return "app.startup.workspace_available"
         case .settingsWindowRequested:
             return "settings.window.requested"
         case .settingsWindowFirstFrame:
@@ -194,8 +221,14 @@ final class PerformanceTracer: @unchecked Sendable {
             return "repo_detail.selection.requested"
         case .repoDetailFirstFrame:
             return "repo_detail.first_frame"
+        case .repoDetailLibraryReady:
+            return "repo_detail.library.ready"
+        case .repoDetailWikiReady:
+            return "repo_detail.wiki.ready"
         case .readmeWebViewCreated:
             return "readme.webview.created"
+        case .readmeWebViewDocumentReady:
+            return "readme.webview.document_ready"
         case .readmeWebViewNavigationFinished:
             return "readme.webview.navigation_finished"
         case .gitHubStarListAIGroupingRequested:

@@ -358,7 +358,7 @@ struct DiskWikiCacheTests {
     }
 
     @Test("覆盖同一快照只增量更新字节数，不重复增加条目")
-    func overwritingSnapshotKeepsIncrementalCountersAccurate() throws {
+    func overwritingSnapshotKeepsIncrementalCountersAccurate() async throws {
         let (cache, root) = makeIsolatedCache()
         defer { cleanup(root) }
 
@@ -375,6 +375,9 @@ struct DiskWikiCacheTests {
             file.resourceValues(forKeys: [.fileSizeKey]).fileSize
         )
         #expect(cache.totalBytes == Int64(actualSize))
+        await cache.reloadUsageInBackground()
+        #expect(cache.totalBytes == Int64(actualSize))
+        #expect(cache.itemCount == 1)
     }
 
     @Test("deleteEverything 删干净后再 save 仍能工作（cache 可重新初始化）")

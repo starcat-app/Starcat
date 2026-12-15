@@ -78,6 +78,28 @@ protocol RepoTagRepositoryProtocol: Sendable {
 
     /// 列表筛选的轻量映射包含未 Star 仓库；基础范围由列表决定，不能在关联层提前排除知识库。
     func fetchAllTagIDsByRepo() async throws -> [Int64: Set<String>]
+
+    /// 从同一份关系数据派生标签显示计数与列表筛选映射。
+    func fetchSidebarTagSnapshot() async throws -> RepoTagSidebarSnapshot
+}
+
+/// 侧栏默认显示星标计数，跨范围筛选用全部本地关联及其上限。
+struct RepoTagSidebarSnapshot: Sendable {
+    var idsByRepo: [Int64: Set<String>] = [:]
+    var starredCounts: [String: Int] = [:]
+    var totalCounts: [String: Int] = [:]
+}
+
+extension RepoTagRepositoryProtocol {
+    func fetchSidebarTagSnapshot() async throws -> RepoTagSidebarSnapshot {
+        async let ids = fetchAllTagIDsByRepo()
+        async let counts = repoCountsByTag()
+        var snapshot = try await RepoTagSidebarSnapshot(idsByRepo: ids, starredCounts: counts)
+        for tagIDs in snapshot.idsByRepo.values {
+            for tagID in tagIDs { snapshot.totalCounts[tagID, default: 0] += 1 }
+        }
+        return snapshot
+    }
 }
 
 // 注意：`GRDBRepoTagRepository: RepoTagRepositoryProtocol` 的 conformance 直接写在

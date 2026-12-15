@@ -54,6 +54,7 @@ final class DiskIssueTimelineCache {
 
     private(set) var itemCount: Int = 0
     private(set) var totalBytes: Int64 = 0
+    @ObservationIgnored private var usage = JSONCacheFileUsage()
 
     private let fileManager: FileManager
     private let rootOverride: URL?
@@ -102,8 +103,7 @@ final class DiskIssueTimelineCache {
         do {
             let snapshot = try decoder.decode(IssueTimelineCacheSnapshot.self, from: data)
             guard snapshot.formatVersion == IssueTimelineCacheSnapshot.currentFormatVersion else {
-                try? fileManager.removeItem(at: url)
-                reload()
+                removeFile(at: url)
                 return nil
             }
             return snapshot
@@ -111,8 +111,7 @@ final class DiskIssueTimelineCache {
             AppLog.network.warning(
                 "Issue timeline cache: decode failed, removing path=\(url.path, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
             )
-            try? fileManager.removeItem(at: url)
-            reload()
+            removeFile(at: url)
             return nil
         }
     }
@@ -125,15 +124,13 @@ final class DiskIssueTimelineCache {
         )
         let data = try encoder.encode(snapshot)
         try data.write(to: url, options: .atomic)
-        reload()
+        usage.record(Int64(data.count), at: url)
+        publishUsage()
     }
 
     func remove(owner: String, repo: String, number: Int, accountID: Int64? = nil) {
-        guard let url = try? cacheFileURL(owner: owner, repo: repo, number: number, accountID: accountID),
-              fileManager.fileExists(atPath: url.path)
-        else { return }
-        try? fileManager.removeItem(at: url)
-        reload()
+        guard let url = try? cacheFileURL(owner: owner, repo: repo, number: number, accountID: accountID) else { return }
+        removeFile(at: url)
     }
 
     func deleteEverything() throws {
@@ -141,28 +138,33 @@ final class DiskIssueTimelineCache {
         if fileManager.fileExists(atPath: root.path) {
             try fileManager.removeItem(at: root)
         }
-        reload()
+        usage.replace(with: JSONCacheFileUsage())
+        publishUsage()
     }
 
     func reload() {
-        guard let root = try? rootURL(),
-              fileManager.fileExists(atPath: root.path)
-        else {
-            totalBytes = 0
-            itemCount = 0
-            return
-        }
+        usage.replace(with: JSONCacheFileUsage.scan(root: try? rootURL(), fileManager: fileManager))
+        publishUsage()
+    }
 
-        var total: Int64 = 0
-        var count = 0
-        for file in collectJSONFiles(under: root) {
-            if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                total += Int64(size)
-                count += 1
-            }
+    func reloadUsageInBackground() async {
+        let revision = usage.revision
+        let snapshot = await JSONCacheFileUsage.scanInBackground(root: try? rootURL())
+        guard !Task.isCancelled, revision == usage.revision else { return }
+        usage.replace(with: snapshot)
+        publishUsage()
+    }
+
+    private func removeFile(at url: URL) {
+        if !fileManager.fileExists(atPath: url.path) || (try? fileManager.removeItem(at: url)) != nil {
+            usage.record(nil, at: url)
+            publishUsage()
         }
-        totalBytes = total
-        itemCount = count
+    }
+
+    private func publishUsage() {
+        if totalBytes != usage.totalBytes { totalBytes = usage.totalBytes }
+        if itemCount != usage.itemCount { itemCount = usage.itemCount }
     }
 
     private func rootURL() throws -> URL {
@@ -188,19 +190,6 @@ final class DiskIssueTimelineCache {
             .appendingPathComponent(owner, isDirectory: true)
             .appendingPathComponent(repo, isDirectory: true)
             .appendingPathComponent("\(number).json")
-    }
-
-    private func collectJSONFiles(under dir: URL) -> [URL] {
-        var out: [URL] = []
-        let children = (try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        for child in children {
-            if child.hasDirectoryPath {
-                out.append(contentsOf: collectJSONFiles(under: child))
-            } else if child.pathExtension == "json" {
-                out.append(child)
-            }
-        }
-        return out
     }
 
     nonisolated static func assertSafePathComponent(_ value: String) throws {

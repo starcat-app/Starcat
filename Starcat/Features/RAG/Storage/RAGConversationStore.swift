@@ -89,6 +89,7 @@ protocol RAGConversationStoring: Sendable {
     /// 「新增会话」去重用：已存在空会话时应复用，避免连点堆积空白会话。
     func findEmptyConversation() async throws -> RAGConversationSummary?
     func loadConversation(id: UUID) async throws -> RAGConversationDetail?
+    func loadConversationForPrefetch(id: UUID, messageLimit: Int, byteLimit: Int) async throws -> RAGConversationDetail?
     func saveContextSummary(
         conversationID: UUID,
         content: String,
@@ -184,60 +185,89 @@ struct GRDBRAGConversationStore: RAGConversationStoring {
     }
 
     func loadConversation(id: UUID) async throws -> RAGConversationDetail? {
-        try await database.writer.read { db in
-            guard let row = try Row.fetchOne(db, sql: """
-                SELECT id, title, is_pinned, pinned_at, group_id, context_summary, context_summary_message_count, created_at, updated_at
-                FROM rag_conversations WHERE id = ?
-                """, arguments: [id.uuidString]),
-                  let summary = Self.summary(row: row) else { return nil }
-            let messageRows = try Row.fetchAll(db, sql: """
-                SELECT id, conversation_id, role, content, model, execution_trace_json, suggested_actions_json,
-                       processing_duration, created_at
-                FROM rag_messages
-                WHERE conversation_id = ?
-                ORDER BY created_at ASC, rowid ASC
-                """, arguments: [id.uuidString])
-            let messageIDs = messageRows.compactMap { row -> UUID? in
-                let rawID: String = row["id"]
-                return UUID(uuidString: rawID)
-            }
-            // 会话历史必须一次性带回关联 metadata。逐 message 查询 citation / remote audit 在
-            // 200 条历史时会变成 401 次 SQL 读取，切换会话会明显拖慢并干扰尾部滚动时机。
-            let citationsByMessageID = try citationRows(db: db, messageIDs: messageIDs)
-            let remoteAuditsByMessageID = try remoteContextAuditRows(db: db, messageIDs: messageIDs)
-            var messages: [RAGStoredMessage] = []
-            for messageRow in messageRows {
-                guard let messageID = UUID(uuidString: messageRow["id"]),
-                      let role = RAGStoredMessageRole(rawValue: messageRow["role"]) else { continue }
-                messages.append(RAGStoredMessage(
-                    id: messageID,
-                    conversationID: id,
-                    role: role,
-                    content: messageRow["content"],
-                    model: messageRow["model"],
-                    citations: citationsByMessageID[messageID] ?? [],
-                    remoteContextAudits: remoteAuditsByMessageID[messageID] ?? [],
-                    executionTrace: Self.executionTrace(json: messageRow["execution_trace_json"]),
-                    suggestedActions: Self.suggestedActions(json: messageRow["suggested_actions_json"]),
-                    processingDuration: messageRow["processing_duration"],
-                    createdAt: messageRow["created_at"]
-                ))
-            }
-            let contextSummary: RAGConversationContextSummary?
-            if let content: String = row["context_summary"], !content.isEmpty {
-                contextSummary = RAGConversationContextSummary(
-                    content: content,
-                    coveredMessageCount: row["context_summary_message_count"] ?? 0
-                )
-            } else {
-                contextSummary = nil
-            }
-            return RAGConversationDetail(
-                summary: summary,
-                messages: messages,
-                contextSummary: contextSummary
-            )
+        try await database.writer.read { db in try loadConversation(id: id, in: db) }
+    }
+
+    /// 定额检查和正文读取使用同一个 SQLite 快照。超预算只读取聚合结果，不向 Swift 解码历史或引用。
+    func loadConversationForPrefetch(id: UUID, messageLimit: Int, byteLimit: Int) async throws -> RAGConversationDetail? {
+        guard messageLimit > 0, byteLimit > 0 else { return nil }
+        return try await database.writer.read { db in
+            let exceedsMessageLimit = try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(SELECT 1 FROM rag_messages WHERE conversation_id = ? LIMIT 1 OFFSET ?)
+                """, arguments: [id.uuidString, messageLimit]) ?? false
+            guard !exceedsMessageLimit else { return nil }
+            let bytes = try Int.fetchOne(db, sql: """
+                WITH messages AS (SELECT id, content, model, execution_trace_json, suggested_actions_json, created_at
+                    FROM rag_messages WHERE conversation_id = ?)
+                SELECT
+                    COALESCE((SELECT length(CAST(title AS BLOB)) + length(CAST(COALESCE(context_summary, '') AS BLOB))
+                        FROM rag_conversations WHERE id = ?), 0)
+                  + COALESCE((SELECT SUM(length(CAST(content AS BLOB)) + length(CAST(COALESCE(model, '') AS BLOB))
+                        + length(CAST(COALESCE(execution_trace_json, '') AS BLOB))
+                        + length(CAST(COALESCE(suggested_actions_json, '') AS BLOB)) + length(created_at)) FROM messages), 0)
+                  + COALESCE((SELECT SUM(2 * (length(CAST(repo_full_name AS BLOB)) + length(CAST(marker AS BLOB))
+                        + length(CAST(section_title AS BLOB)) + length(CAST(COALESCE(source_url, '') AS BLOB))
+                        + length(CAST(COALESCE(evidence_content, '') AS BLOB)))
+                        + length(CAST(COALESCE(score_breakdown_json, '') AS BLOB)))
+                        FROM rag_message_citations WHERE message_id IN (SELECT id FROM messages)), 0)
+                  + COALESCE((SELECT SUM(length(id) + length(CAST(title AS BLOB)) + length(fetched_at)
+                        + length(CAST(COALESCE(source_url, '') AS BLOB)) + length(CAST(COALESCE(error_message, '') AS BLOB)))
+                        FROM rag_message_remote_contexts WHERE message_id IN (SELECT id FROM messages)), 0)
+                """, arguments: [id.uuidString, id.uuidString]) ?? 0
+            guard bytes <= byteLimit else { return nil }
+            return try loadConversation(id: id, in: db)
         }
+    }
+
+    private func loadConversation(id: UUID, in db: Database) throws -> RAGConversationDetail? {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT id, title, is_pinned, pinned_at, group_id, context_summary, context_summary_message_count, created_at, updated_at
+            FROM rag_conversations WHERE id = ?
+            """, arguments: [id.uuidString]),
+              let summary = Self.summary(row: row) else { return nil }
+        let messageRows = try Row.fetchAll(db, sql: """
+            SELECT id, conversation_id, role, content, model, execution_trace_json, suggested_actions_json,
+                   processing_duration, created_at
+            FROM rag_messages
+            WHERE conversation_id = ?
+            ORDER BY created_at ASC, rowid ASC
+            """, arguments: [id.uuidString])
+        let messageIDs = messageRows.compactMap { row -> UUID? in
+            let rawID: String = row["id"]
+            return UUID(uuidString: rawID)
+        }
+        // 会话历史必须一次性带回关联 metadata。逐 message 查询 citation / remote audit 在
+        // 200 条历史时会变成 401 次 SQL 读取，切换会话会明显拖慢并干扰尾部滚动时机。
+        let citationsByMessageID = try citationRows(db: db, messageIDs: messageIDs)
+        let remoteAuditsByMessageID = try remoteContextAuditRows(db: db, messageIDs: messageIDs)
+        var messages: [RAGStoredMessage] = []
+        for messageRow in messageRows {
+            guard let messageID = UUID(uuidString: messageRow["id"]),
+                  let role = RAGStoredMessageRole(rawValue: messageRow["role"]) else { continue }
+            messages.append(RAGStoredMessage(
+                id: messageID,
+                conversationID: id,
+                role: role,
+                content: messageRow["content"],
+                model: messageRow["model"],
+                citations: citationsByMessageID[messageID] ?? [],
+                remoteContextAudits: remoteAuditsByMessageID[messageID] ?? [],
+                executionTrace: Self.executionTrace(json: messageRow["execution_trace_json"]),
+                suggestedActions: Self.suggestedActions(json: messageRow["suggested_actions_json"]),
+                processingDuration: messageRow["processing_duration"],
+                createdAt: messageRow["created_at"]
+            ))
+        }
+        let contextSummary: RAGConversationContextSummary?
+        if let content: String = row["context_summary"], !content.isEmpty {
+            contextSummary = RAGConversationContextSummary(
+                content: content,
+                coveredMessageCount: row["context_summary_message_count"] ?? 0
+            )
+        } else {
+            contextSummary = nil
+        }
+        return RAGConversationDetail(summary: summary, messages: messages, contextSummary: contextSummary)
     }
 
     func saveContextSummary(

@@ -82,15 +82,6 @@ struct ContentView: View {
             searchIntentRouter: dependencies.searchIntentRouter,
             repositoryDiscoveryService: dependencies.repositoryDiscoveryService
         )
-        // 这里的 SwiftUI root minWidth 会参与系统窗口约束。
-        // 旧值 800×600 会在 NavigationSplitView 自动折叠 sidebar 后重新成为窗口下限，
-        // 导致中栏 420 + 右栏 770 被继续压缩。改成 AppKit 硬下限同源常量，
-        // 保证折叠态也至少保住 RepoList + Detail 两列。
-        .frame(
-            minWidth: MainWindowFrameDefaults.contentMinSize.width,
-            minHeight: MainWindowFrameDefaults.contentMinSize.height
-        )
-        .mainWindowFrameAutosave()
         // 让三栏内容背景延伸到 window toolbar 下方，避免 toolbar 的独立实色背景
         // 与 Sidebar / Repo detail 顶部渐变形成横向硬分界。各栏仍自行决定背景颜色，
         // 这里只移除系统 toolbar 的遮挡，不改变 toolbar item 的布局与交互。

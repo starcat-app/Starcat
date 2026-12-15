@@ -119,6 +119,18 @@ final class WikiContextService {
         return snapshot?.indexedLinks ?? []
     }
 
+    /// 详情在 Hero 挂载后读取本地快照，等待期间切库或取消时不把旧仓库交给补齐队列。
+    func loadCacheFirstLinks(owner: String, repo: String, isPrivate: Bool) async -> [WikiLink] {
+        guard !isPrivate else { return [] }
+        let generation = refreshGeneration
+        let snapshot = await cache.loadForDisplay(owner: owner, repo: repo)
+        guard !Task.isCancelled, generation == refreshGeneration else { return [] }
+        if snapshot?.freshness() != .fresh {
+            enqueueRefresh(owner: owner, repo: repo, isPrivate: false)
+        }
+        return snapshot?.indexedLinks ?? []
+    }
+
     // MARK: - 异步刷新
 
     /// fire-and-forget 后台刷新：如果该 repo 没在刷，启一个 Task 跑 `WikiAPI.fetchStatus`

@@ -198,6 +198,22 @@ struct RepoTagRepositoryTests {
         #expect(count == 1) // 只算 repo 1
     }
 
+    @Test("侧栏同一次读取返回 Star 计数与包含未 Star 的筛选关系")
+    func sidebarTagSnapshot() async throws {
+        let (repoTags, tags, database) = try makeRepos()
+        try await seed(repoTag: repoTags, tag: tags, db: database)
+        try await repoTags.addTag(repoId: 1, tagId: "t-swift")
+        try await repoTags.addTag(repoId: 2, tagId: "t-swift")
+        try await repoTags.addTag(repoId: 2, tagId: "t-rust")
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE repos SET is_starred = 0 WHERE id = 2")
+        }
+        let snapshot = try await repoTags.fetchSidebarTagSnapshot()
+        #expect(snapshot.idsByRepo == [1: ["t-swift"], 2: ["t-swift", "t-rust"]])
+        #expect(snapshot.starredCounts == ["t-swift": 1])
+        #expect(snapshot.totalCounts == ["t-swift": 2, "t-rust": 1])
+    }
+
     @Test("repoCountsByTag: 一次 group by 拉所有 tag 的 count")
     func repoCountsByTagBulk() async throws {
         let (rt, tag, db) = try makeRepos()

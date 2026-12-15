@@ -130,6 +130,7 @@ struct ReleaseSubscriptionRepositoryTests {
 
         let active = try await repo.fetchActive()
         let allRows = try await repo.fetchAll()
+        #expect(try await repo.countActive() == active.count)
 
         #expect(active.count == 2)
         #expect(active.map(\.repoId).sorted() == [1, 3])

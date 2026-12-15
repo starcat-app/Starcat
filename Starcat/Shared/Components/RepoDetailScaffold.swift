@@ -244,8 +244,27 @@ struct RepoDetailScaffold<Body: View, HeroExt: View>: View {
 
     /// Wiki 探测结果只影响 hero action 区，不参与 window toolbar，避免异步返回时触发
     /// toolbar 重排跳动。
-    @State private var wikiRepoKey: String?
-    @State private var wikiLinks: [WikiLink] = []
+    @State private var wikiSnapshot: (identity: WikiPresentationIdentity, links: [WikiLink])?
+    @State private var wikiChangeRevision: UInt64 = 0
+
+    private struct WikiPresentationIdentity: Equatable {
+        let key: WikiRepoKey
+        let scope: RepoDetailDatabaseScope
+        let allowsLookup: Bool
+    }
+
+    private var wikiIdentity: WikiPresentationIdentity {
+        WikiPresentationIdentity(
+            key: WikiRepoKey(owner: repo.owner, repo: repo.name),
+            scope: RepoDetailDatabaseScope(dependencies),
+            allowsLookup: ProjectPrivacyPolicy.allowsPublicService(for: repo)
+        )
+    }
+
+    private var wikiLinks: [WikiLink] {
+        guard let wikiSnapshot, wikiSnapshot.identity == wikiIdentity else { return [] }
+        return wikiSnapshot.links
+    }
 
     /// 相似仓库推荐状态机。放在 Scaffold 层是因为推荐入口属于所有 repo 详情页的通用能力。
     @State private var recommendationVM = RepoRecommendationViewModel()
@@ -530,8 +549,8 @@ struct RepoDetailScaffold<Body: View, HeroExt: View>: View {
         }
         .navigationTitle(repo.name)
         .navigationSubtitle(repo.owner)
-        .task(id: "\(repo.id):\(repo.fullName):\(repo.accessState):\(repo.isPrivate)") {
-            await loadWikiLinks(for: repo)
+        .task(id: wikiIdentity, priority: .utility) { [identity = wikiIdentity] in
+            await loadWikiLinks(for: identity)
         }
         .onReceive(NotificationCenter.default.publisher(for: .wikiCacheDidChange)) { notification in
             reloadWikiLinksIfChanged(notification, for: repo)
@@ -553,7 +572,7 @@ struct RepoDetailScaffold<Body: View, HeroExt: View>: View {
                 service: dependencies.recommendationContextService
             )
         }
-        .task(id: repo.id) {
+        .task(id: "\(repo.id):\(dependencies.databaseScopeRevision)", priority: .utility) {
             await loadLibraryState(for: repo)
         }
         .onReceive(NotificationCenter.default.publisher(for: .repoLibraryStateDidChange)) { notification in
@@ -614,8 +633,6 @@ struct RepoDetailScaffold<Body: View, HeroExt: View>: View {
                 readmeScrollOverflow = nil
             }
             scrollReportScheduler.pendingReport = nil
-            wikiRepoKey = nil
-            wikiLinks = []
             recommendationVM.clear()
             showsRecommendations = false
             // 切仓库时收起 Issues 工作台；VM 保留实例，
@@ -1134,14 +1151,14 @@ struct RepoDetailScaffold<Body: View, HeroExt: View>: View {
     /// 用户只是点开详情查看 README，状态并未写入变化，却会看到中栏列表被刷一次。
     /// 详情页写入走 `handleLibraryToggleTapped`；其它窗口改状态走 `.repoLibraryStateDidChange`。
     private func loadLibraryState(for repo: Repo) async {
-        guard repo.id > 0 else {
-            libraryState = .outsideLibrary
-            return
-        }
+        let scope = RepoDetailDatabaseScope(dependencies)
+        guard repo.id > 0, scope.isReady, scope.authenticatedUserID != nil else { return }
         let displayedState = libraryState
         let persistedState = (try? await dependencies.repoNoteRepository.fetchLibraryState(repoId: repo.id)) ?? .outsideLibrary
-        guard !Task.isCancelled, libraryState == displayedState else { return }
-        libraryState = persistedState
+        guard !Task.isCancelled, scope == RepoDetailDatabaseScope(dependencies),
+              libraryState == displayedState else { return }
+        if libraryState != persistedState { libraryState = persistedState }
+        PerformanceTracer.shared.mark(.repoDetailLibraryReady)
     }
 
     private func handleLibraryToggleTapped() async {
@@ -1266,10 +1283,6 @@ struct RepoDetailScaffold<Body: View, HeroExt: View>: View {
         }
     }
 
-    private func wikiLookupKey(for repo: Repo) -> String {
-        "\(repo.owner)/\(repo.name)"
-    }
-
     private var unavailableRepositoryNotice: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.circle")
@@ -1294,9 +1307,10 @@ struct RepoDetailScaffold<Body: View, HeroExt: View>: View {
 
     private func reloadAccessEvidence(repoID: Int64) async {
         let scope = RepoDetailDatabaseScope(dependencies)
-        guard scope.isReady else { return }
+        guard repoID > 0, scope.isReady else { return }
         guard let stored = try? await dependencies.repoRepository.findById(repoID),
               !Task.isCancelled, scope == RepoDetailDatabaseScope(dependencies) else { return }
+        if readbackScope == scope, accessReadback == stored { return }
         readbackScope = scope
         accessReadback = stored
     }
@@ -1321,43 +1335,44 @@ struct RepoDetailScaffold<Body: View, HeroExt: View>: View {
         }
     }
 
-    /// 每次详情 repo 变化先隐藏旧 Wiki 菜单，再从统一 cache-first 服务读取。
-    /// stale / miss 只进入有界后台队列，详情页不等待外部 Wiki 网络。
+    /// 读盘结果按仓库、账号和缓存变更序号回填。更晚的保存、清理事件拥有更新的菜单内容。
     @MainActor
-    private func loadWikiLinks(for repo: Repo) async {
-        wikiLinks = []
-        guard ProjectPrivacyPolicy.allowsPublicService(for: repo) else {
-            wikiRepoKey = nil
-            return
-        }
-        let key = wikiLookupKey(for: repo)
-        wikiRepoKey = key
-        let links = dependencies.wikiContextService.cacheFirstLinks(
-            owner: repo.owner,
-            repo: repo.name,
-            isPrivate: repo.isPrivate
+    private func loadWikiLinks(for identity: WikiPresentationIdentity) async {
+        guard identity.allowsLookup, identity.scope.isReady else { return }
+        let revision = wikiChangeRevision
+        let links = await dependencies.wikiContextService.loadCacheFirstLinks(
+            owner: identity.key.owner,
+            repo: identity.key.repo,
+            isPrivate: false
         )
-        guard !Task.isCancelled, wikiRepoKey == key else { return }
-        wikiLinks = links
+        guard !Task.isCancelled, identity == wikiIdentity, wikiChangeRevision == revision else { return }
+        if wikiSnapshot?.identity != identity || wikiSnapshot?.links != links {
+            wikiSnapshot = (identity, links)
+        }
+        PerformanceTracer.shared.mark(.repoDetailWikiReady)
     }
 
-    /// cache miss 的网络补齐完成后原地刷新当前详情；identity 过滤避免旧 repo 的异步事件
-    /// 覆盖已经切换的新详情。这里仅读缓存，不会再次入队或发网络请求。
+    /// 写盘通知携带同一条记录的链接，接收方可直接使用已经解析好的结果。
     @MainActor
     private func reloadWikiLinksIfChanged(_ notification: Notification, for repo: Repo) {
+        let identity = wikiIdentity
         guard notification.userInfo?["owner"] as? String == repo.owner,
               notification.userInfo?["repo"] as? String == repo.name,
-              wikiRepoKey == wikiLookupKey(for: repo) else { return }
-        wikiLinks = dependencies.wikiContextService.cachedLinks(owner: repo.owner, repo: repo.name)
+              let links = notification.userInfo?["indexedLinks"] as? [WikiLink],
+              identity.allowsLookup, identity.scope.isReady else { return }
+        wikiChangeRevision &+= 1
+        if wikiSnapshot?.identity != identity || wikiSnapshot?.links != links {
+            wikiSnapshot = (identity, links)
+        }
     }
 
     /// 设置页清空缓存时同步移除仍在屏幕上的旧链接；只响应清空前确实受影响的仓库。
     @MainActor
     private func reloadWikiLinksIfReset(_ notification: Notification, for repo: Repo) {
         guard let keys = notification.userInfo?["repositoryKeys"] as? [WikiRepoKey],
-              keys.contains(WikiRepoKey(owner: repo.owner, repo: repo.name)),
-              wikiRepoKey == wikiLookupKey(for: repo) else { return }
-        wikiLinks = []
+              keys.contains(WikiRepoKey(owner: repo.owner, repo: repo.name)) else { return }
+        wikiChangeRevision &+= 1
+        wikiSnapshot = nil
     }
 }
 

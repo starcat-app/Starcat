@@ -62,6 +62,12 @@ actor FollowGraphAvatarCache {
     private let directory: URL?
     private let loader: Loader
     private var cache: ImageCache?
+    private struct PendingDownload {
+        let id: UUID
+        let task: Task<FollowGraphAvatarImage, Error>
+        var consumers: Set<UUID>
+    }
+    private var pendingDownloads: [String: PendingDownload] = [:]
 
     /// 独立名称、目录和下载器只用于离线测试，生产默认复用应用缓存。
     init(cacheName: String? = nil, directory: URL? = nil, loader: Loader? = nil) {
@@ -74,15 +80,65 @@ actor FollowGraphAvatarCache {
     func image(for local: URL) async throws -> FollowGraphAvatarImage {
         guard let request = FollowGraphAvatarURL.request(local) else { throw URLError(.unsupportedURL) }
         try Task.checkCancellation()
-        let cache = try storage(), key = request.remote.absoluteString
+        let cache = try storage()
+        let key = request.remote.absoluteString
+        if !request.cacheOnly, pendingDownloads[key] != nil {
+            return try await sharedDownload(remote: request.remote, key: key, cache: cache)
+        }
         if let image = cachedImage(for: request.remote, cache: cache) { return image }
         guard !request.cacheOnly else { throw URLError(.resourceUnavailable) }
-        guard let data = await loader(request.remote) else { throw URLError(.cannotLoadFromNetwork) }
-        try Task.checkCancellation()
-        guard let image = Self.validated(data) else { throw URLError(.cannotDecodeContentData) }
-        // 缓存故障不应使本次成功的下载变成裂图；不缓存错误页或截断图片。
-        try? cache.diskStorage.store(value: data, forKey: key, writeOptions: .atomic)
-        return image
+        return try await sharedDownload(remote: request.remote, key: key, cache: cache)
+    }
+
+    /// 设置页清理会使旧下载失效，避免异步完成后重新写入刚清掉的头像。
+    func cancelPendingDownloads() {
+        for download in pendingDownloads.values { download.task.cancel() }
+        pendingDownloads.removeAll()
+    }
+
+    /// 多个画布共用同一 URL 的下载。任一消费者仍有效就保留作业，最后一方离开才取消。
+    private func sharedDownload(remote: URL, key: String, cache: ImageCache) async throws -> FollowGraphAvatarImage {
+        let consumer = UUID()
+        var download: PendingDownload
+        if let pending = pendingDownloads[key] {
+            download = pending
+            download.consumers.insert(consumer)
+        } else {
+            let task = Task { [loader] in
+                guard let data = await loader(remote) else { throw URLError(.cannotLoadFromNetwork) }
+                try Task.checkCancellation()
+                guard let image = Self.validated(data) else { throw URLError(.cannotDecodeContentData) }
+                return image
+            }
+            download = PendingDownload(id: UUID(), task: task, consumers: [consumer])
+        }
+        pendingDownloads[key] = download
+        let downloadID = download.id
+        return try await withTaskCancellationHandler {
+            defer { leaveDownload(key: key, downloadID: downloadID, consumer: consumer) }
+            try Task.checkCancellation()
+            let image = try await download.task.value
+            try Task.checkCancellation()
+            if pendingDownloads[key]?.id == downloadID {
+                // 只有首个仍有效的消费者写盘。校验过的图片在缓存故障时仍可显示。
+                pendingDownloads[key] = nil
+                try? cache.diskStorage.store(value: image.data, forKey: key, writeOptions: .atomic)
+            }
+            return image
+        } onCancel: {
+            Task { await self.leaveDownload(key: key, downloadID: downloadID, consumer: consumer) }
+        }
+    }
+
+    private func leaveDownload(key: String, downloadID: UUID, consumer: UUID) {
+        guard var download = pendingDownloads[key], download.id == downloadID else { return }
+        download.consumers.remove(consumer)
+        if download.consumers.isEmpty {
+            pendingDownloads[key] = nil
+            download.task.cancel()
+        } else {
+            pendingDownloads[key] = download
+        }
     }
 
     /// 卡片成功回调发生时内存缓存已可读，不依赖 Kingfisher 异步写盘是否完成。
@@ -98,16 +154,13 @@ actor FollowGraphAvatarCache {
 
     /// 同一头像的常用较大尺寸可缩绘到 64px；先查内存，避免刚加载的卡片还没写盘。
     private func cachedImage(for url: URL, cache: ImageCache) -> FollowGraphAvatarImage? {
-        let candidates = [32, 112, 56, 64, 128].compactMap {
-            GitHubAvatarURL.imageURL(from: url.absoluteString, displayDiameter: CGFloat($0))?.absoluteString
-        }
-        for key in candidates {
-            if let image = read(key: key, cache: cache) {
-                if key != url.absoluteString {
-                    try? cache.diskStorage.store(value: image.data, forKey: url.absoluteString, writeOptions: .atomic)
-                }
-                return image
-            }
+        let exactKey = url.absoluteString
+        if let image = read(key: exactKey, cache: cache) { return image }
+        for diameter in [112, 56, 64, 128] {
+            guard let url = GitHubAvatarURL.imageURL(from: exactKey, displayDiameter: CGFloat(diameter)),
+                  let image = read(key: url.absoluteString, cache: cache) else { continue }
+            try? cache.diskStorage.store(value: image.data, forKey: exactKey, writeOptions: .atomic)
+            return image
         }
         return nil
     }

@@ -43,6 +43,27 @@
 
 import SwiftUI
 
+/// 原生跨行背景和 SwiftUI 卡片共用同一组选中样式。
+enum RepoRowSelectionStyle {
+    static let cornerRadius: CGFloat = 10
+    static let fillOpacity = 0.18
+    static let strokeOpacity = 0.42
+    static let baseOpacity = 0.4
+    static let barWidth: CGFloat = 3
+    static let barInset: CGFloat = 8
+    static let response = 0.34
+    static let damping = 0.82
+
+    static func accent(for language: String?) -> Color? {
+        guard let language, !language.isEmpty else { return nil }
+        return LanguageColor.color(for: language)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var repoTableDrawsSelection = false
+}
+
 /// R-01 统一 row 视觉容器。
 struct RepoRowSurface<Content: View>: View {
 
@@ -62,6 +83,7 @@ struct RepoRowSurface<Content: View>: View {
 
     @Environment(\.starcatReduceMotion) private var reduceMotion
     @Environment(\.starcatListInteractionSuppressed) private var interactionSuppressed
+    @Environment(\.repoTableDrawsSelection) private var tableDrawsSelection
     @State private var isHovered = false
 
     init(
@@ -84,24 +106,26 @@ struct RepoRowSurface<Content: View>: View {
         accentColor ?? .accentColor
     }
 
-    private let cornerRadius: CGFloat = 10
+    private let cornerRadius = RepoRowSelectionStyle.cornerRadius
     private let verticalPadding: CGFloat = 8
     private let horizontalPadding: CGFloat = 10
 
     private var backgroundOpacity: Double {
-        if isSelected { return 0.18 }
+        if isSelected { return RepoRowSelectionStyle.fillOpacity }
         if isHovered { return 0.08 }
         if let rowIndex, rowIndex.isMultiple(of: 2) { return 0 }
         return 0.045
     }
 
     private var borderOpacity: Double {
-        if isSelected { return 0.42 }
+        if isSelected { return RepoRowSelectionStyle.strokeOpacity }
         if isHovered { return 0.18 }
         return 0.10
     }
 
     var body: some View {
+        let drawsLocalSelection = isSelected && !tableDrawsSelection
+        let showsLocalSurface = !isSelected || drawsLocalSelection
         content
             .padding(.vertical, verticalPadding)
             .padding(.horizontal, horizontalPadding)
@@ -109,50 +133,59 @@ struct RepoRowSurface<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 Group {
-                    if isSelected, let selectionNamespace, !reduceMotion {
+                    if drawsLocalSelection, let selectionNamespace, !reduceMotion {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .fill(resolvedAccent.opacity(backgroundOpacity))
                             .background {
                                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(RepoRowSelectionStyle.baseOpacity))
                             }
                             .overlay {
                                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                                     .stroke(resolvedAccent.opacity(borderOpacity), lineWidth: 1)
                             }
                             .matchedGeometryEffect(id: "repo-row-selection", in: selectionNamespace)
-                    } else {
+                    } else if showsLocalSurface {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .fill(resolvedAccent.opacity(backgroundOpacity))
                             .background {
                                 // 半透明底色让浅色、深色背景下的选中与悬停均清晰可见。
                                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(isSelected || isHovered ? 0.40 : 0.0))
+                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(
+                                        isSelected || isHovered ? RepoRowSelectionStyle.baseOpacity : 0
+                                    ))
                             }
                     }
                 }
                 // 背景滑动与正文布局分开，选择变化不能给整张卡片注入弹簧交易。
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
-                .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: isSelected)
+                .animation(reduceMotion ? nil : .spring(
+                    response: RepoRowSelectionStyle.response, dampingFraction: RepoRowSelectionStyle.damping
+                ), value: drawsLocalSelection)
             }
             .overlay(alignment: .leading) {
                 // 选中态左侧 3pt accent bar（设计 §3.1.4）
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .fill(resolvedAccent)
-                    .frame(width: isSelected ? 3 : 0)
-                    .padding(.vertical, 8)
-                    .opacity(isSelected ? 1 : 0)
-                    .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: isSelected)
+                    .frame(width: drawsLocalSelection ? RepoRowSelectionStyle.barWidth : 0)
+                    .padding(.vertical, RepoRowSelectionStyle.barInset)
+                    .opacity(drawsLocalSelection ? 1 : 0)
+                    .animation(reduceMotion ? nil : .spring(
+                        response: RepoRowSelectionStyle.response, dampingFraction: RepoRowSelectionStyle.damping
+                    ), value: drawsLocalSelection)
             }
             .overlay {
-                if !isSelected || selectionNamespace == nil || reduceMotion {
+                if showsLocalSurface, !drawsLocalSelection || selectionNamespace == nil || reduceMotion {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .stroke(resolvedAccent.opacity(borderOpacity), lineWidth: 1)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
-                        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: isSelected)
+                        .animation(reduceMotion ? nil : .spring(
+                            response: RepoRowSelectionStyle.response, dampingFraction: RepoRowSelectionStyle.damping
+                        ), value: drawsLocalSelection)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             .onHover { hovering in
                 guard !interactionSuppressed else {
                     if isHovered {

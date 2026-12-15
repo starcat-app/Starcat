@@ -195,10 +195,8 @@ final class SemanticIndexBuilder {
 
     private var runningTask: Task<Void, Never>?
     private var isChangingAccount = false
-
-    /// 用户主动按了暂停。和 `runningTask?.isCancelled` 联用，让"暂停 → 恢复"能从断点继续，
-    /// 而不是 Task cancel 后状态完全重置。
-    private var paused: Bool = false
+    private var completedRepoIDs: Set<Int64> = []
+    private var forceIndexing = false
 
     init(
         repoRepository: any RepoRepositoryProtocol,
@@ -224,26 +222,24 @@ final class SemanticIndexBuilder {
         if case .running = status {
             return
         }
-        if paused {
+        if case .paused = status {
             resume()
             return
         }
-        run(force: false)
+        run(force: false, restarting: true)
     }
 
     /// 暂停（合作式）：保留 `processed` / `total`，可由 `resume` 续跑。
     func pause() {
         guard case .running = status else { return }
-        paused = true
         runningTask?.cancel()
         status = .paused
     }
 
-    /// 从暂停态恢复：清掉 paused 标志，重新启动 task（已处理过的 repo 会被 diff 判定跳过）。
+    /// 暂停中止正在准备的批次，恢复从已完成的仓库 ID 往后继续。
     func resume() {
         guard case .paused = status else { return }
-        paused = false
-        run(force: false)
+        run(force: forceIndexing, restarting: false)
     }
 
     /// 全量重建：忽略 diff 阈值，当前语义索引范围内所有 repo 都重新调一次 embedding API。
@@ -252,22 +248,13 @@ final class SemanticIndexBuilder {
     /// 与 `start` 共用 task；如果有在跑的 task 会先 cancel。
     func rebuildAll() {
         runningTask?.cancel()
-        paused = false
-        processed = 0
-        failures = 0
-        skipped = 0
-        total = 0
-        run(force: true)
+        run(force: true, restarting: true)
     }
 
     /// 完全取消并重置状态（设置页关闭 / 用户登出时调用）。
     func cancel() {
         runningTask?.cancel()
-        paused = false
-        processed = 0
-        failures = 0
-        skipped = 0
-        total = 0
+        resetProgress()
         status = .idle
     }
 
@@ -285,36 +272,24 @@ final class SemanticIndexBuilder {
 
     // MARK: - Private
 
-    /// 启动一次后台任务。
-    ///
-    /// **2026-06-13 dong4j 反馈"3 个 star 显示『已完成 6 / 3』"修复**：
-    /// `status = .running` 必须在**同步**路径上翻状态，不能放进 async `execute()` 里。
-    ///
-    /// 为什么：`HomeView` 在登录恢复期间会同周期内从两个 modifier 各调一次 `start()`：
-    ///   1. `.task { ... }` body —— HomeView 出现时
-    ///   2. `.onChange(of: authSession.state)` —— 认证状态翻 authenticated 时
-    /// 它们都在同一 `@MainActor` 同步路径上前后脚执行，旧 Task 的 body 此刻**还没被调度**。
-    ///
-    /// 旧实现把 `status = .running` 写在 async `execute()` 第一行，意味着：
-    /// - Call A 进 `start()`：`status == .idle` → 走 `run()` → enqueue Task A
-    /// - Call B 紧随其后：`status` **仍是** `.idle`（Task A 还没跑到设置语句）→ 又走 `run()`
-    ///   → enqueue Task B（`runningTask` 引用被覆盖，但 Task A 仍在调度队列里）
-    /// - Task A 和 Task B 后续都跑 `execute()`，共享同一个 `processed` 计数器，
-    ///   每个 repo 被两条路径各 +1 一次，最终 `processed = 2 × total`
-    ///
-    /// 直接证据：dong4j 只有 3 个 starred repo，UI 显示「已完成 6 / 3」（`processed = 6, total = 3`）。
-    /// `refreshMarkdownIfNeeded` / `refreshIndexIfChanged` 本身有幂等保护（拉过的 README 不会
-    /// 重新拉、未变的 snapshot 不会重新调 embedding），所以这是纯**显示侧**的 bug，没有真的
-    /// 烧到双倍 API 配额；但用户视觉上严重困惑。
-    ///
-    /// 修复：把 `status = .running` 移到这里（同步），再 enqueue Task。同周期内后续的
-    /// `start()` 调用就能正确走 `if case .running = status { return }` 早退分支，永远
-    /// 不会出现双 Task 抢 `processed`。
-    private func run(force: Bool) {
+    private func resetProgress() {
+        processed = 0
+        failures = 0
+        skipped = 0
+        total = 0
+        completedRepoIDs.removeAll()
+    }
+
+    /// 同一轮 SwiftUI 回调可能多次 start，立即占位，等被取消的旧作业真实退出才启动替代任务。
+    private func run(force: Bool, restarting: Bool) {
         guard !isChangingAccount else { return }
+        if restarting { resetProgress() }
+        forceIndexing = force
         status = .running
+        let previousTask = runningTask
         runningTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            await previousTask?.value
+            guard !Task.isCancelled, let self else { return }
             let diagnostic = DiagnosticOperation(category: "semantic-index", name: "rebuild")
             await DiagnosticContext.$current.withValue(diagnostic) {
                 await self.execute(force: force, diagnostic: diagnostic)
@@ -331,46 +306,35 @@ final class SemanticIndexBuilder {
         var requestedIDs: [Int64] = []
         var lastFailure: (any Error)?
         do {
-            let repos: [Repo]
-            if total == 0 {
-                // 首次启动 / rebuildAll：重新查询当前语义索引范围。
-                repos = try await fetchRepos(scope: scope)
-                total = repos.count
-                processed = 0
-                failures = 0
-                skipped = 0
-            } else {
-                // 恢复（从断点继续）：跳过 processed 个
-                repos = try await fetchRepos(scope: scope)
-                // 保护：如果索引范围列表期间发生变化（用户 star/unstar 或改知识库状态），
-                // 我们简单按当前列表的 prefix(processed) 当作"已处理"。这不精确但够用——
-                // 极端 corner case（resume 后候选增长 X 个）顶多让早期 X 个 repo 多走
-                // 一次 diff 判定（diff 未超阈值会立即跳过，不烧 embedding API）。
-            }
+            let repos = try await fetchRepos(scope: scope)
+            try Task.checkCancellation()
 
             requestedIDs = repos.map(\.id)
-            let toProcess = Array(repos.dropFirst(processed))
-            for chunk in toProcess.chunked(into: embeddingChunkSize) {
-                if Task.isCancelled { break }
+            // 恢复时重新读取权限范围，从已提交的 ID 续跑。库中的插入或重排不会跳过未处理仓库。
+            total = processed + repos.lazy.filter { !self.completedRepoIDs.contains($0.id) }.count
+            for start in stride(from: 0, to: repos.count, by: embeddingChunkSize) {
+                try Task.checkCancellation()
+                let end = min(start + embeddingChunkSize, repos.count)
+                let chunk = repos[start..<end].filter { !completedRepoIDs.contains($0.id) }
+                guard !chunk.isEmpty else { continue }
 
-                var indexCandidates: [Repo] = []
-                indexCandidates.reserveCapacity(chunk.count)
                 for repo in chunk {
-                    if Task.isCancelled { break }
+                    try Task.checkCancellation()
                     let fetchedMarkdown = await refreshMarkdownForIndexing(repo)
-                    indexCandidates.append(repo)
-                    processed += 1
-
-                    if Task.isCancelled { break }
                     // 限速只保护 GitHub：本地命中 / 跳过不能按仓 sleep。
-                    // Task.sleep 可被 cancel 立刻打断；DispatchQueue.asyncAfter 会让暂停卡住。
                     if fetchedMarkdown, intervalMillis > 0 {
-                        try? await Task.sleep(for: .milliseconds(intervalMillis))
+                        try await Task.sleep(for: .milliseconds(intervalMillis))
                     }
                 }
 
-                guard !indexCandidates.isEmpty, !Task.isCancelled else { continue }
-                if let error = await rebuildIndexChunk(indexCandidates, force: force) { lastFailure = error }
+                let outcome = try await rebuildIndexChunk(chunk, force: force)
+                try Task.checkCancellation()
+                // 批次落库或确认跳过之后才能推进断点；暂停期间未完成的批次会重查。
+                completedRepoIDs.formUnion(chunk.map(\.id))
+                processed += chunk.count
+                failures += outcome.failures
+                skipped += outcome.skipped
+                if let error = outcome.error { lastFailure = error }
             }
 
             if Task.isCancelled {
@@ -412,6 +376,7 @@ final class SemanticIndexBuilder {
                 diagnostic.finish(.partial, error: lastFailure)
             }
         } catch {
+            guard !Task.isCancelled else { return }
             AppLog.ai.error("SemanticIndexBuilder failed: \(error.localizedDescription, privacy: .public)")
             status = .failed(message: error.localizedDescription)
             persistLastRun(outcome: .failed, failureMessage: error.localizedDescription)
@@ -478,61 +443,37 @@ final class SemanticIndexBuilder {
 
     /// 批量重建 / 按 diff 刷新 embedding。
     ///
-    /// 这里把 README 限速与 embedding 批处理拆开：前者保护 GitHub rate limit，后者降低
-    /// OpenAI-compatible embedding endpoint 的请求次数。`processed` 已在 README 阶段递增，
-    /// 本方法只维护 `skipped` 与 `failures`。
-    private func rebuildIndexChunk(_ repos: [Repo], force: Bool) async -> (any Error)? {
+    /// README 限速保护 GitHub，embedding 批次限制模型与数据库的在途资源。统计由完成批次统一发布。
+    private func rebuildIndexChunk(
+        _ repos: [Repo], force: Bool
+    ) async throws -> (skipped: Int, failures: Int, error: (any Error)?) {
         // README 阶段可能刚核实仓库已经失联，提交 embedding 批次前重读最新状态。
         var accessible: [Repo] = []
         do {
             for repo in repos {
+                try Task.checkCancellation()
                 if let current = try await repoRepository.findById(repo.id), current.accessState == .accessible {
                     accessible.append(current)
                 }
             }
         } catch {
-            failures += repos.count
-            return error
+            try Task.checkCancellation()
+            return (0, repos.count, error)
         }
-        skipped += repos.count - accessible.count
-        let repos = accessible
-        guard !repos.isEmpty else { return nil }
-
-        if force {
-            do {
-                _ = try await semanticSearchService.refreshIndex(for: repos)
-            } catch {
-                failures += repos.count
-                AppLog.ai.warning("rebuild vector chunk failed count=\(repos.count, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                return error
-            }
-        } else {
-            do {
-                // 复用同一 diff 路径，但保留真实错误供本轮最终准入；界面跳过计数沿用原行为。
-                let rebuilt = try await semanticSearchService.refreshIndex(for: repos, force: false)
-                skipped += max(0, repos.count - rebuilt)
-            } catch EntitlementGateError.requiresPro {
-                skipped += repos.count
-            } catch let error as AIEmbeddingError where error.isConfigurationIssue {
-                skipped += repos.count
-            } catch {
-                skipped += repos.count
-                AppLog.ai.error("refreshIndexIfChanged batch failed: \(error.localizedDescription, privacy: .public)")
-                return error
-            }
-        }
-        return nil
-    }
-}
-
-private extension Array {
-    /// 文件内小工具：按固定大小切 chunk。
-    ///
-    /// 这里保持 private，避免为了 `SemanticIndexBuilder` 的一个批处理循环扩大成全工程 API。
-    func chunked(into size: Int) -> [[Element]] {
-        guard size > 0 else { return [self] }
-        return stride(from: 0, to: count, by: size).map {
-            Array(self[$0..<Swift.min($0 + size, count)])
+        try Task.checkCancellation()
+        let inaccessibleCount = repos.count - accessible.count
+        guard !accessible.isEmpty else { return (inaccessibleCount, 0, nil) }
+        do {
+            let rebuilt = try await semanticSearchService.refreshIndex(for: accessible, force: force)
+            return (max(0, repos.count - rebuilt), 0, nil)
+        } catch EntitlementGateError.requiresPro where !force {
+            return (repos.count, 0, nil)
+        } catch let error as AIEmbeddingError where !force && error.isConfigurationIssue {
+            return (repos.count, 0, nil)
+        } catch {
+            try Task.checkCancellation()
+            AppLog.ai.warning("Semantic index batch failed count=\(accessible.count, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return (inaccessibleCount, accessible.count, error)
         }
     }
 }

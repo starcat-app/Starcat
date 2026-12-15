@@ -45,6 +45,18 @@ enum AvatarCacheLoader {
     static let requestTimeout: TimeInterval = 5
     static let resourceTimeout: TimeInterval = 10
 
+    /// 图谱与分享卡复用连接；图片字节仍由 Kingfisher 管理，HTTP 会话不保存凭据或 Cookie。
+    private static let downloadSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
+
     // MARK: - 公开 API
 
     /// 只读 Kingfisher 磁盘 / 内存 cache，不触发网络。屏保只拿这份数据做像素边长检查。
@@ -86,26 +98,26 @@ enum AvatarCacheLoader {
     ///
     /// 流程：
     /// 1. 校验 URL 合法（http/https）
-    /// 2. 查 Kingfisher 磁盘 cache（key = url.absoluteString）
+    /// 2. 查 Kingfisher 磁盘与内存 cache（key = url.absoluteString）
     ///    - 命中：sniff MIME + base64 编码，**零网络**
     /// 3. 未命中：URLSession 下载（5s 超时 / 5MB 上限 / MIME 必须 image/*）
     ///    - 成功：写回 Kingfisher cache + base64 编码
     ///    - 失败：返回 nil
     static func loadAsDataURI(urlString: String?) async -> String? {
-        guard let urlString,
+        guard !Task.isCancelled, let urlString,
               let url = URL(string: urlString),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https"
         else { return nil }
 
-        // ① 查磁盘 cache
-        if let cachedData = readFromDiskCache(url: url) {
+        // ① 复用已落盘字节或当前卡片刚加载的内存头像
+        if let cachedData = cachedImageData(for: url) {
             let mime = sniffMimeType(data: cachedData)
             return "data:\(mime);base64,\(cachedData.base64EncodedString())"
         }
 
         // ② URLSession 兜底
-        guard let downloaded = await downloadFromNetwork(url: url) else { return nil }
+        guard let downloaded = await downloadFromNetwork(url: url), !Task.isCancelled else { return nil }
         // 写回 cache 让"下次导出 / App 内浏览"秒命中（失败静默忽略，不影响本次结果）
         writeToDiskCache(url: url, data: downloaded.data)
         return "data:\(downloaded.mime);base64,\(downloaded.data.base64EncodedString())"
@@ -124,10 +136,9 @@ enum AvatarCacheLoader {
         owners: Set<String>,
         maxConcurrency: Int = 8
     ) async -> [String: String] {
-        guard !owners.isEmpty else { return [:] }
+        guard !Task.isCancelled, !owners.isEmpty else { return [:] }
 
-        // 大写不敏感去重 + 排序保证结果稳定（便于单测断言）
-        let unique = Array(Set(owners.map { $0 })).sorted()
+        let unique = owners.sorted()
 
         var result: [String: String] = [:]
         result.reserveCapacity(unique.count)
@@ -154,7 +165,7 @@ enum AvatarCacheLoader {
                     result[owner] = dataURI
                 }
                 inflight -= 1
-                if index < unique.count {
+                if !Task.isCancelled, index < unique.count {
                     let next = unique[index]
                     group.addTask {
                         let url = "https://github.com/\(next).png?size=80"
@@ -205,14 +216,8 @@ enum AvatarCacheLoader {
     /// 返回 `(data, mime)` 或 nil。
     // 图谱图片桥复用二进制下载，避免先 base64 编码再解码；缓存策略由调用方控制。
     static func downloadFromNetwork(url: URL) async -> (data: Data, mime: String)? {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = requestTimeout
-        config.timeoutIntervalForResource = resourceTimeout
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-
         do {
-            let (data, response) = try await session.data(from: url)
+            let (data, response) = try await downloadSession.data(from: url)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 AppLog.ui.debug("AvatarCacheLoader: non-200 response url=\(url.absoluteString, privacy: .public)")
                 return nil

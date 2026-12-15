@@ -5174,6 +5174,23 @@ struct KnowledgeRAGCoreTests {
         #expect(cancelledDetail.summary.title == generatedTitle)
     }
 
+    @Test("长会话预热跳过超预算的历史，主动打开仍读取完整内容")
+    func conversationPrefetchChecksUTF8BudgetBeforeLoading() async throws {
+        let database = try InMemoryDatabaseManager()
+        let store = GRDBRAGConversationStore(database: database)
+        let conversation = try await store.createConversation(title: "历史")
+        let answer = String(repeating: "中", count: 10_000)
+        try await store.appendTurn(
+            conversationID: conversation.id, question: "问题", answer: answer, model: "test", citations: []
+        )
+
+        #expect(try await store.loadConversationForPrefetch(id: conversation.id, messageLimit: 1, byteLimit: 100_000) == nil)
+        #expect(try await store.loadConversationForPrefetch(id: conversation.id, messageLimit: 2, byteLimit: 20_000) == nil)
+        let original = try #require(try await store.loadConversation(id: conversation.id))
+        #expect(original.messages.last?.content == answer)
+        #expect(try await store.loadConversationForPrefetch(id: conversation.id, messageLimit: 2, byteLimit: 40_000) == original)
+    }
+
     @Test("Pin/Unpin 持久化置顶时间、保持原分组，并按最后置顶时间排序")
     func conversationPinRoundTripKeepsPlacementAndOrdering() async throws {
         let database = try InMemoryDatabaseManager()
@@ -6822,6 +6839,30 @@ struct KnowledgeRAGCoreTests {
 
         #expect(secondBlocks.first?.content.contains("Account B") == true)
         #expect(secondBlocks.first?.content.contains("Account A") == false)
+    }
+
+    @Test("远程上下文在条目数、字节预算和 TTL 内复用，优先保留最近使用的内容")
+    func remoteContextCacheBoundsRecencyAndExpiration() async {
+        let now = Date(timeIntervalSince1970: 1_784_000_000)
+        let cache = RAGRemoteContextMemoryCache(ttl: 20, countLimit: 2, byteLimit: 256)
+        let block = RAGRemoteContextBlock(
+            id: "remote", repoId: 1, resource: .githubIssues, title: "Issues",
+            sourceURL: nil, content: "result", fetchedAt: now
+        )
+        await cache.insert(block, for: "recent", now: now)
+        await cache.insert(block, for: "older", now: now)
+        #expect(await cache.value(for: "recent", now: now) == block)
+        await cache.insert(block, for: "new", now: now)
+        #expect(await cache.value(for: "older", now: now) == nil)
+        #expect(await cache.value(for: "recent", now: now) == block)
+
+        var huge = block
+        huge.content = String(repeating: "文", count: 100)
+        await cache.insert(huge, for: "large", now: now)
+        #expect(await cache.value(for: "large", now: now) == nil)
+        #expect(await cache.value(for: "recent", now: now.addingTimeInterval(20)) == nil)
+        #expect(await cache.value(for: "new", now: now.addingTimeInterval(20)) == nil)
+        await cache.removeAll()
     }
 
     @Test("远程上下文只持久化审计元数据")

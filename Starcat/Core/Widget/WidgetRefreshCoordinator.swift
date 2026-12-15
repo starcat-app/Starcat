@@ -60,7 +60,7 @@ final class WidgetRefreshCoordinator {
 
     /// 合并同一批数据库写入产生的多个通知。
     func scheduleReadyRefresh() {
-        guard !TestEnvironment.isRunning else { return }
+        guard !TestEnvironment.isRunning, !publicationGate.isChangingAccount else { return }
         pendingRefreshTask?.cancel()
         pendingRefreshTask = Task { [weak self] in
             do {
@@ -101,6 +101,17 @@ final class WidgetRefreshCoordinator {
                 "Widget ready snapshot publish failed: \(error.localizedDescription, privacy: .public)"
             )
         }
+    }
+
+    /// 等待旧账号任务退出时仍可能收到同步通知，Widget 必须保持 preparing 直到切库结算。
+    func beginAccountChange(to userID: Int64?) {
+        publicationGate.beginAccountChange()
+        publishEmpty(state: userID == nil ? .signedOut : .preparing)
+    }
+
+    func finishAccountChange(succeeded: Bool) {
+        publicationGate.finishAccountChange()
+        if succeeded, builder.currentUserID != nil { scheduleReadyRefresh() }
     }
 
     /// 用户切换、登出和故障路径立即发布空快照。
