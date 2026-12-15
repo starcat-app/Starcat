@@ -155,12 +155,7 @@ final class DiskWikiCache {
     private let fileManager: FileManager
     private let rootOverride: URL?
 
-    /// reload 时建立的轻量文件大小索引。
-    ///
-    /// Wiki cache 会在后台连续写入上千个小 JSON。旧实现每次 save 都递归扫完整目录，
-    /// 使总成本退化为 O(写入数 × 缓存文件数)，并且这些工作全部发生在 MainActor。
-    /// 用少量内存保存文件大小后，单次写入只需更新一个 key，设置页统计仍保持同步准确。
-    private var knownFileSizes: [URL: Int64] = [:]
+    @ObservationIgnored private var usage = JSONCacheFileUsage()
 
     private let encoder: JSONEncoder = {
         let enc = JSONEncoder()
@@ -212,10 +207,9 @@ final class DiskWikiCache {
         } catch {
             // 损坏 JSON → 删文件让下次 miss 后重新写入（与 HOM-69 / HOM-70 同款兜底）。
             AppLog.ai.warning("Wiki cache: decode failed, removing path=\(url.path, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
-            if (try? fileManager.removeItem(at: url)) != nil,
-               let removedSize = knownFileSizes.removeValue(forKey: url) {
-                itemCount = max(0, itemCount - 1)
-                totalBytes = max(0, totalBytes - removedSize)
+            if (try? fileManager.removeItem(at: url)) != nil {
+                usage.record(nil, at: url)
+                publishUsage()
             }
             return nil
         }
@@ -268,11 +262,8 @@ final class DiskWikiCache {
         )
         let data = try encoder.encode(snapshot)
         try data.write(to: url, options: .atomic)
-        let previousSize = knownFileSizes.updateValue(Int64(data.count), forKey: url)
-        if previousSize == nil {
-            itemCount += 1
-        }
-        totalBytes = max(0, totalBytes - (previousSize ?? 0) + Int64(data.count))
+        usage.record(Int64(data.count), at: url)
+        publishUsage()
         NotificationCenter.default.post(
             name: .wikiCacheDidChange,
             object: self,
@@ -295,7 +286,8 @@ final class DiskWikiCache {
         if (try? fileManager.contentsOfDirectory(atPath: ownerDirectory.path).isEmpty) == true {
             try? fileManager.removeItem(at: ownerDirectory)
         }
-        reload()
+        usage.record(nil, at: url)
+        publishUsage()
         NotificationCenter.default.post(
             name: .wikiCacheDidChange,
             object: self,
@@ -311,9 +303,8 @@ final class DiskWikiCache {
         if fileManager.fileExists(atPath: root.path) {
             try fileManager.removeItem(at: root)
         }
-        knownFileSizes.removeAll(keepingCapacity: true)
-        itemCount = 0
-        totalBytes = 0
+        usage.replace(with: JSONCacheFileUsage())
+        publishUsage()
         NotificationCenter.default.post(
             name: .wikiCacheDidReset,
             object: self,
@@ -325,28 +316,21 @@ final class DiskWikiCache {
 
     /// 扫盘更新派生量。**只读统计，不删任何文件**（与搜索缓存 reload 同款语义）。
     func reload() {
-        var total: Int64 = 0
-        var nextFileSizes: [URL: Int64] = [:]
+        usage.replace(with: JSONCacheFileUsage.scan(root: try? rootURL(), fileManager: fileManager))
+        publishUsage()
+    }
 
-        guard let root = try? rootURL(),
-              fileManager.fileExists(atPath: root.path) else {
-            self.totalBytes = 0
-            self.itemCount = 0
-            knownFileSizes.removeAll(keepingCapacity: true)
-            return
-        }
+    func reloadUsageInBackground() async {
+        let revision = usage.revision
+        let snapshot = await JSONCacheFileUsage.scanInBackground(root: try? rootURL())
+        guard !Task.isCancelled, revision == usage.revision else { return }
+        usage.replace(with: snapshot)
+        publishUsage()
+    }
 
-        for file in collectJSONFiles(under: root) {
-            if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                let byteCount = Int64(size)
-                nextFileSizes[file] = byteCount
-                total += byteCount
-            }
-        }
-
-        knownFileSizes = nextFileSizes
-        self.totalBytes = total
-        self.itemCount = nextFileSizes.count
+    private func publishUsage() {
+        if totalBytes != usage.totalBytes { totalBytes = usage.totalBytes }
+        if itemCount != usage.itemCount { itemCount = usage.itemCount }
     }
 
     /// 后台批量判断哪些 repo 的缓存仍 fresh，供启动补齐避免逐条 MainActor 读盘。
