@@ -309,7 +309,8 @@ struct ReadmeWebView: View {
 
     /// 切仓时重新登记查找动作，避免闭包还指向上一份 HTML 的 WebView。
     private var readmeFindCommandIdentity: String {
-        "\(baseURL?.absoluteString ?? "")|\(htmlFragment.count)|\(htmlFragment.prefix(48))"
+        let identity = documentID ?? "\(htmlFragment.utf8.count)|\(htmlFragment.prefix(48))"
+        return "\(baseURL?.absoluteString ?? "")|\(identity)"
     }
 
     private func toggleFontToolbar() {
@@ -481,6 +482,7 @@ struct ReadmeWebContentView: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
         // WebView 退出 SwiftUI 层级后仍可能持有媒体进程；先暂停并终止请求，避免关窗后残留声音。
+        coordinator.cancelDocumentPreparation()
         coordinator.cancelFind()
         coordinator.stopMediaPlayback(stopLoading: true)
         coordinator.removeScriptMessageHandler()
@@ -522,41 +524,7 @@ struct ReadmeWebContentView: NSViewRepresentable {
             resourcePolicy: resourcePolicy
         )
 
-        // 内容或主题变化 → 完整重载 HTML（含初始字号）
-        if context.coordinator.lastLoadedKey != contentKey {
-            context.coordinator.lastLoadedKey = contentKey
-            context.coordinator.lastAppliedBodyFontSize = bodyFontSize
-            // loadHTMLString 替换 DOM 前主动暂停旧文档，避免切换 repo 的短暂异步窗口继续出声。
-            context.coordinator.stopMediaPlayback(stopLoading: false)
-            context.coordinator.prepareForDocumentReload()
-            context.coordinator.diagnosticOperation?.event(phase: "assembling",
-                fields: ["htmlCharacters": .integer(htmlFragment.count),
-                         "documentID": .string(DiagnosticEvent.anonymousReference(documentID ?? "unknown"))])
-
-            // HOM-201 P1-2（2026-06-14）：`htmlFragment` 已是 `ReadmeAPI` rewrite 后的
-            // 内容(img src 已是 raw.githubusercontent.com 绝对 URL),这里直接 wrap document,
-            // 不再在渲染线程跑 NSRegularExpression。
-            let fullHTML = Self.assembleDocument(
-                fragment: htmlFragment,
-                isDark: colorScheme == .dark,
-                interfaceScale: interfaceScale,
-                readmeFontSizeAdjustment: readmeFontSizeAdjustment,
-                resourcePolicy: resourcePolicy,
-                bodyBaseline: bodyBaseline
-            )
-            context.coordinator.expectsInitialLoad = true
-            context.coordinator.documentNavigation = webView.loadHTMLString(fullHTML, baseURL: baseURL)
-            return
-        }
-
-        // 仅字号变化 → JS 动态更新 CSS 变量，不重载 HTML，不触发 scroll 事件
-        if context.coordinator.lastAppliedBodyFontSize != bodyFontSize {
-            context.coordinator.lastAppliedBodyFontSize = bodyFontSize
-            let cssPixels = String(format: "%.2fpx", Double(bodyFontSize))
-            webView.evaluateJavaScript(
-                "document.documentElement.style.setProperty('--readme-body-font-size', '\(cssPixels)');"
-            )
-        }
+        context.coordinator.displayDocument(fragment: htmlFragment, key: contentKey, bodyFontSize: bodyFontSize)
     }
 
     private func scrollToTopIfNeeded(in webView: WKWebView, context: Context) {
@@ -582,10 +550,24 @@ struct ReadmeWebContentView: NSViewRepresentable {
         resourcePolicy: ReadmeResourcePolicy = .repository,
         bodyBaseline: MarkdownTypography.BodyBaseline = .standard
     ) -> String {
-        let css = ReadmeCSS.full + "\n" + ReadmeMermaidDOM.css + "\n" + ReadmeTranslationDOM.css + "\n" + ReadmeStarHistoryDOM.css + "\n" + ReadmeCSS.readingVariables(
+        assembleDisplayDocument(
+            fragment: ReadmeAssetURLRewriter.rewriteAttachmentImagesForDisplay(in: fragment),
+            isDark: isDark,
             bodyFontSize: MarkdownTypography.bodyFontSize(
                 scale: interfaceScale, adjustment: readmeFontSizeAdjustment, baseline: bodyBaseline
             ),
+            resourcePolicy: resourcePolicy
+        )
+    }
+
+    nonisolated static func assembleDisplayDocument(
+        fragment: String,
+        isDark: Bool,
+        bodyFontSize: CGFloat,
+        resourcePolicy: ReadmeResourcePolicy
+    ) -> String {
+        let css = ReadmeCSS.full + "\n" + ReadmeMermaidDOM.css + "\n" + ReadmeTranslationDOM.css + "\n" + ReadmeStarHistoryDOM.css + "\n" + ReadmeCSS.readingVariables(
+            bodyFontSize: bodyFontSize,
             lineHeight: readmeLineHeight
         )
         let bodyClass = isDark ? "markdown-body dark" : "markdown-body"
@@ -599,7 +581,7 @@ struct ReadmeWebContentView: NSViewRepresentable {
         <style>\(css)</style>
         </head>
         <body class="\(bodyClass)">
-        <article>\(ReadmeAssetURLRewriter.rewriteAttachmentImagesForDisplay(in: fragment))</article>
+        <article>\(fragment)</article>
         <div id="starcat-readme-star-history" data-starcat-owned="true" hidden></div>
         </body>
         </html>
@@ -607,7 +589,7 @@ struct ReadmeWebContentView: NSViewRepresentable {
     }
 
     /// README 是长文阅读区，标准档比列表正文更偏阅读舒适；用户设置的界面倍率仍统一生效。
-    private static let readmeLineHeight: CGFloat = 1.62
+    private nonisolated static let readmeLineHeight: CGFloat = 1.62
 
     // MARK: - Coordinator
 
@@ -619,6 +601,9 @@ struct ReadmeWebContentView: NSViewRepresentable {
         var accountID: Int64?
         private var imagePreviewController: ReadmeImagePreviewController?
         var lastLoadedKey: ReadmeKey?
+        private var pendingDocumentKey: ReadmeKey?
+        private var documentPreparation: Task<Void, Never>?
+        private var desiredBodyFontSize: CGFloat?
         /// 用导航对象识别当前加载失败；正文就绪另由逐导航的 JS 令牌校验。
         var documentNavigation: WKNavigation?
         /// 每次导航独立令牌：主题重载也可能沿用 documentID，不能只按业务文档身份验收 JS 消息。
@@ -663,10 +648,65 @@ struct ReadmeWebContentView: NSViewRepresentable {
         private var mermaidRuntimeTask: Task<Void, Never>?
         private var findTask: Task<Void, Never>?
         private var lastFindGeneration: UInt64 = 0
+        private var pendingFindRequest: ReadmeFindRequest?
+
+        /// HTML 准备和 WebKit 导航分属两个阶段。切换先作废旧文档回调，只有当前准备任务能提交导航。
+        func displayDocument(fragment: String, key: ReadmeKey, bodyFontSize: CGFloat) {
+            desiredBodyFontSize = bodyFontSize
+            if pendingDocumentKey == key { return }
+            if lastLoadedKey == key {
+                applyDesiredBodyFontSize()
+                return
+            }
+
+            cancelDocumentPreparation()
+            stopMediaPlayback(stopLoading: true)
+            invalidateDocument()
+            lastLoadedKey = nil
+            pendingDocumentKey = key
+            let accountID = accountID
+            documentPreparation = Task { [weak self] in
+                let html = await ReadmeDisplayHTMLCache.shared.prepare(
+                    fragment: fragment, accountID: accountID, isDark: key.isDark,
+                    bodyFontSize: bodyFontSize, resourcePolicy: key.resourcePolicy
+                )
+                guard !Task.isCancelled, let self, let webView = self.webView,
+                      self.pendingDocumentKey == key, self.accountID == accountID else { return }
+                self.documentPreparation = nil
+                self.pendingDocumentKey = nil
+                guard let html else { return }
+                self.lastLoadedKey = key
+                self.lastAppliedBodyFontSize = bodyFontSize
+                self.prepareForDocumentReload()
+                self.diagnosticOperation?.event(phase: "htmlPrepared", fields: ["htmlBytes": .integer(html.utf8.count)])
+                self.expectsInitialLoad = true
+                self.documentNavigation = webView.loadHTMLString(html, baseURL: key.baseURL)
+            }
+        }
+
+        func cancelDocumentPreparation() {
+            documentPreparation?.cancel()
+            documentPreparation = nil
+            pendingDocumentKey = nil
+        }
+
+        private func applyDesiredBodyFontSize() {
+            guard documentReadyToken == nil, let webView, let desiredBodyFontSize,
+                  desiredBodyFontSize != lastAppliedBodyFontSize else { return }
+            lastAppliedBodyFontSize = desiredBodyFontSize
+            let cssPixels = String(format: "%.2fpx", Double(desiredBodyFontSize))
+            webView.evaluateJavaScript(
+                "document.documentElement.style.setProperty('--readme-body-font-size', '\(cssPixels)');"
+            )
+        }
 
         /// 在 layout 之外的下一拍执行查找，避免和 SwiftUI `updateNSView` 抢同一轮视图更新。
         func performFind(_ request: ReadmeFindRequest, in webView: WKWebView) {
             guard request.generation != lastFindGeneration else { return }
+            if pendingDocumentKey != nil || documentReadyToken != nil {
+                pendingFindRequest = request
+                return
+            }
             lastFindGeneration = request.generation
             guard request.generation > 0 else { return }
             findTask?.cancel()
@@ -679,6 +719,7 @@ struct ReadmeWebContentView: NSViewRepresentable {
                 configuration.wraps = true
                 if query.isEmpty {
                     _ = try? await webView.find("", configuration: configuration)
+                    guard !Task.isCancelled else { return }
                     self.onFindResult(nil)
                     return
                 }
@@ -773,10 +814,22 @@ struct ReadmeWebContentView: NSViewRepresentable {
         /// 内容或主题重载后，旧 DOM 已消失；正文就绪时必须把当前翻译状态重新注入。
         /// 同时取消旧文档尚未完成的 Mermaid 任务，避免切换仓库后把图表写进新 DOM。
         func prepareForDocumentReload() {
+            invalidateDocument()
+            diagnosticOperation = DiagnosticOperation(category: "readme", name: "webDocument")
+            installDocumentScripts()
+        }
+
+        private func invalidateDocument() {
+            cancelFind()
+            pendingFindRequest = nil
             imagePreviewController?.dismiss(animated: false)
             imagePreviewController = nil
             diagnosticOperation?.finish(.cancelled)
-            diagnosticOperation = DiagnosticOperation(category: "readme", name: "webDocument")
+            diagnosticOperation = nil
+            documentNavigation = nil
+            documentReadyToken = nil
+            imagePreviewDocumentToken = nil
+            expectsInitialLoad = false
             lastAppliedTranslationRevision = nil
             lastAppliedStarHistoryRevision = nil
             didReportApproachingBottom = false
@@ -786,13 +839,16 @@ struct ReadmeWebContentView: NSViewRepresentable {
             mermaidRuntimeTask?.cancel()
             mermaidRuntimeTask = nil
 
-            let readyToken = UUID().uuidString
-            documentReadyToken = readyToken
-            imagePreviewDocumentToken = readyToken
             // 新导航作废上一文档的一切提取请求：旧文档排队中的翻译源消息会带着
             // 旧 requestID 回来，bump 之后一律不再被验收。
             translationRequestID &+= 1
             hasCurrentModeTargets = false
+        }
+
+        private func installDocumentScripts() {
+            let readyToken = UUID().uuidString
+            documentReadyToken = readyToken
+            imagePreviewDocumentToken = readyToken
             // controller 仅承载本阅读器的脚本；逐导航替换，旧 DOM 排队中的消息仍携带旧令牌。
             userContentController?.removeAllUserScripts()
             userContentController?.addUserScript(WKUserScript(
@@ -1209,12 +1265,15 @@ struct ReadmeWebContentView: NSViewRepresentable {
 
             function report() {
                 ticking = false;
+                var token = document.body.dataset.readmeDocumentToken;
+                if (!token) return;
                 var y = currentY();
                 var overflow = currentOverflow();
                 if (Math.abs(y - lastY) < 1 && Math.abs(overflow - lastOverflow) < 1) { return; }
                 lastY = y;
                 lastOverflow = overflow;
                 window.webkit.messageHandlers.\(ReadmeWebViewConstants.scrollMessageName).postMessage({
+                    token: token,
                     y: y,
                     scrollHeight: overflow + (window.innerHeight || document.documentElement.clientHeight || 0),
                     clientHeight: window.innerHeight || document.documentElement.clientHeight || 0,
@@ -2310,6 +2369,7 @@ struct ReadmeWebContentView: NSViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard pendingDocumentKey == nil else { return }
             // 原本不加载附件的本机 Skill 不启用图片预览或 Mermaid 附件桥接。
             if lastLoadedKey?.resourcePolicy == .localTextOnly,
                [ReadmeWebViewConstants.imagePreviewMessageName, ReadmeWebViewConstants.mermaidRequestMessageName].contains(message.name) {
@@ -2355,6 +2415,7 @@ struct ReadmeWebContentView: NSViewRepresentable {
                 Task { @MainActor [weak self] in
                     guard let self, self.documentReadyToken == token else { return }
                     self.documentReadyToken = nil
+                    self.applyDesiredBodyFontSize()
                     self.diagnosticOperation?.event(phase: "bodyReady")
                     PerformanceTracer.shared.mark(.readmeWebViewDocumentReady)
                     self.lastAppliedTranslationRevision = nil
@@ -2363,6 +2424,10 @@ struct ReadmeWebContentView: NSViewRepresentable {
                     self.applyStarHistoryRenderStateIfNeeded()
                     self.onImagePreviewVisibilityChange(false)
                     self.onDocumentReady(documentID)
+                    if let request = self.pendingFindRequest, let webView = self.webView {
+                        self.pendingFindRequest = nil
+                        self.performFind(request, in: webView)
+                    }
                     // 正文就绪后增强脚本一定已注入；这里是提取请求最可靠的兜底触发点。
                     self.requestTranslationExtraction()
                 }
@@ -2434,6 +2499,7 @@ struct ReadmeWebContentView: NSViewRepresentable {
 
             guard message.name == ReadmeWebViewConstants.scrollMessageName,
                   let payload = message.body as? [String: Any],
+                  let token = payload["token"] as? String, token == imagePreviewDocumentToken,
                   let yValue = payload["y"] as? NSNumber
             else { return }
             do {
@@ -2454,17 +2520,20 @@ struct ReadmeWebContentView: NSViewRepresentable {
                     didReportApproachingBottom = true
                     // 首帧预加载未启动或被取消时仍可兜底；Coordinator 每份文档只上报一次。
                     Task { @MainActor in
+                        guard token == self.imagePreviewDocumentToken else { return }
                         self.onApproachingBottom()
                     }
                 }
                 // 避免在 WebKit 回调栈内同步触发 SwiftUI 重排，干扰 loadHTMLString 首帧。
                 Task { @MainActor in
+                    guard token == self.imagePreviewDocumentToken else { return }
                     self.onScrollReportChange(report)
                 }
             }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard let navigation, navigation === documentNavigation else { return }
             let diagnostic = diagnosticOperation
             diagnostic?.event(phase: "navigationFinished")
             // 只读取布局计数；回调显式携带本次文档操作，不能继承之后新文档的身份。
@@ -2586,11 +2655,13 @@ struct ReadmeWebContentView: NSViewRepresentable {
 
         // 渲染失败日志，方便后续排查（沙箱、CSS、HTML 片段异常都会落在这里）
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            guard let navigation, navigation === documentNavigation else { return }
             diagnosticOperation?.finish(.failed, error: error, impact: .blocked, summary: .readmeUnavailable)
             AppLog.ui.error("ReadmeWebView didFail: \(error.localizedDescription, privacy: .public)")
             reportDocumentFailure(navigation, error: error)
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            guard let navigation, navigation === documentNavigation else { return }
             diagnosticOperation?.finish(.failed, error: error, impact: .blocked, summary: .readmeUnavailable)
             AppLog.ui.error("ReadmeWebView didFailProvisional: \(error.localizedDescription, privacy: .public)")
             reportDocumentFailure(navigation, error: error)
@@ -2612,6 +2683,61 @@ struct ReadmeWebContentView: NSViewRepresentable {
             diagnostic.finish(.failed, impact: .blocked, summary: .readmeUnavailable)
             if let documentID = lastLoadedKey?.documentID { onDocumentFailed(documentID) }
         }
+    }
+}
+
+/// README 图片地址在展示前改写。同一账号的近期正文复用改写结果，主题和字号只参与文档组装。
+actor ReadmeDisplayHTMLCache {
+    static let shared = ReadmeDisplayHTMLCache()
+
+    private let byteLimit: Int
+    private let countLimit = 16
+    private var activeAccountID: Int64?
+    private var fragments: [String: (display: String, bytes: Int)] = [:]
+    private var recency: [String] = []
+    private var bytes = 0
+
+    init(byteLimit: Int = 8 * 1024 * 1024) {
+        self.byteLimit = byteLimit
+    }
+
+    /// 合并尺寸预算时同时计入索引持有的原文和改写正文；超预算的单篇仍可显示。
+    func prepare(
+        fragment: String,
+        accountID: Int64?,
+        isDark: Bool,
+        bodyFontSize: CGFloat,
+        resourcePolicy: ReadmeResourcePolicy
+    ) -> String? {
+        guard !Task.isCancelled else { return nil }
+        if activeAccountID != accountID {
+            activeAccountID = accountID
+            fragments.removeAll()
+            recency.removeAll()
+            bytes = 0
+        }
+
+        let display: String
+        if let cached = fragments[fragment] {
+            display = cached.display
+            recency.removeAll { $0 == fragment }
+            recency.append(fragment)
+        } else {
+            display = ReadmeAssetURLRewriter.rewriteAttachmentImagesForDisplay(in: fragment)
+            guard !Task.isCancelled else { return nil }
+            let cost = fragment.utf8.count + display.utf8.count
+            if cost <= byteLimit {
+                while bytes > byteLimit - cost || recency.count >= countLimit {
+                    if let old = fragments.removeValue(forKey: recency.removeFirst()) { bytes -= old.bytes }
+                }
+                fragments[fragment] = (display, cost)
+                recency.append(fragment)
+                bytes += cost
+            }
+        }
+        return ReadmeWebContentView.assembleDisplayDocument(
+            fragment: display, isDark: isDark, bodyFontSize: bodyFontSize, resourcePolicy: resourcePolicy
+        )
     }
 }
 
