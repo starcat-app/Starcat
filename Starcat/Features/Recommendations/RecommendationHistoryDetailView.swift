@@ -227,9 +227,8 @@ struct RecommendationEvidenceText: View {
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         )) ?? AttributedString(markdown)
         let result = NSMutableAttributedString(attributedString: NSAttributedString(parsed))
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = fontSize * 0.22
-        let avatarSize = fontSize * 14 / MarkdownTypography.bodySize
+        let paragraph = MarkdownTypography.paragraphStyle(fontSize: fontSize)
+        let avatarSize = fontSize
         result.addAttributes([
             .font: NSFont.systemFont(ofSize: fontSize),
             .foregroundColor: NSColor.labelColor,

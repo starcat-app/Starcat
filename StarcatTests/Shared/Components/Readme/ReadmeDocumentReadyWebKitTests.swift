@@ -15,6 +15,64 @@ import WebKit
 @MainActor
 @Suite("README document ready WebKit", .serialized)
 struct ReadmeDocumentReadyWebKitTests {
+    @Test("正文、标题、列表、表格、引用和代码的间距随字号就地更新")
+    func readingLayoutFollowsFontSize() async throws {
+        let fixture = DocumentFixture()
+        defer { fixture.close() }
+        let key = ReadmeKey(documentID: "reading-layout", baseURL: nil, isDark: false, interfaceScale: .standard)
+        let fragment = DailyRadarMarkdownRenderer.render("""
+        ## 项目介绍
+
+        中文 paragraph with `config`.
+        第二行正文和 English words.
+
+        1. First item
+           - 嵌套列表
+        2. 第二项
+
+        | Platform | Version |
+        | --- | --- |
+        | macOS | 15 |
+
+        > 引用 quote
+
+        ```swift
+        let example = "示例"
+        print(example)
+        ```
+        """)
+        fixture.coordinator.displayDocument(fragment: fragment, key: key, bodyFontSize: 14)
+        try await fixture.wait { fixture.readyDocuments == ["reading-layout"] }
+
+        for size in [14.0, 18.0] {
+            fixture.coordinator.displayDocument(fragment: fragment, key: key, bodyFontSize: size)
+            let values = try await fixture.webView.evaluateJavaScript("""
+                (() => {
+                    const style = (selector) => getComputedStyle(document.querySelector('article ' + selector));
+                    return [
+                        style('p').lineHeight, style('p').marginBottom, style('p code').fontSize,
+                        style('h2').marginTop, style('h2').marginBottom,
+                        style('li + li').marginTop, style('li ul').marginTop,
+                        style('td').paddingTop, style('td').paddingLeft,
+                        style('blockquote').paddingLeft, style('pre').lineHeight, style('pre code').fontSize
+                    ].map(parseFloat);
+                })()
+                """)
+            let actual = try #require(values as? [Double])
+            let expected = [
+                ("正文行高", 1.62), ("段距", 1), ("行内代码", 0.85),
+                ("标题上边距", 1.5), ("标题下边距", 0.75), ("列表项距", 0.4), ("嵌套列表", 0.4),
+                ("表格垂直内距", 0.45), ("表格水平内距", 0.8),
+                ("引用内距", 0.75), ("代码块行高", 1.45), ("代码块字号", 1)
+            ]
+            #expect(actual.count == expected.count)
+            for (measured, (label, ratio)) in zip(actual, expected) {
+                #expect(abs(measured - size * ratio) < 0.05, "\(label)，正文字号 \(size)")
+            }
+        }
+        #expect(fixture.readyDocuments == ["reading-layout"])
+    }
+
     @Test("后台准备快速 A→B→A 时只提交当前正文，期间字号修改走 CSS")
     func asyncPreparationUsesLatestDocumentAndFont() async throws {
         let fixture = DocumentFixture()

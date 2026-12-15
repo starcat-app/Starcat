@@ -18,6 +18,7 @@ import SwiftUI
 struct RepoFileSourcePreview: NSViewRepresentable {
     let text: String
     var editingFont: NSFont? = nil
+    var usesMarkdownLayout = false
     var syntax: SourceCodeSyntax? = nil
     var showsLineNumbers = true
     var viewport: Viewport? = nil
@@ -51,7 +52,6 @@ struct RepoFileSourcePreview: NSViewRepresentable {
         textView.drawsBackground = false
         textView.backgroundColor = .clear
         textView.textColor = .labelColor
-        textView.font = editingFont ?? Self.previewFont
         textView.textContainerInset = NSSize(width: 8, height: 8)
         textView.textContainer?.lineFragmentPadding = 4
         textView.textContainer?.widthTracksTextView = true
@@ -70,6 +70,7 @@ struct RepoFileSourcePreview: NSViewRepresentable {
         textView.isAutomaticDataDetectionEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
         textView.string = text
+        MarkdownTypography.applyEditorFont(editingFont ?? Self.previewFont, to: textView, usesReadingLayout: usesMarkdownLayout)
         textView.delegate = context.coordinator
 
         scrollView.documentView = textView
@@ -117,7 +118,7 @@ struct RepoFileSourcePreview: NSViewRepresentable {
                 return NSValue(range: NSRange(location: location, length: length))
             }
         }
-        MarkdownTypography.applyEditorFont(editingFont ?? Self.previewFont, to: textView)
+        MarkdownTypography.applyEditorFont(editingFont ?? Self.previewFont, to: textView, usesReadingLayout: usesMarkdownLayout)
         context.coordinator.updateSyntax(syntax, in: textView)
         (scrollView.verticalRulerView as? RepoFileLineNumberRulerView)?.recalculateThickness()
         scrollView.verticalRulerView?.needsDisplay = true

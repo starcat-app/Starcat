@@ -44,7 +44,9 @@ struct RAGMarkdownText: View {
         // macOS 上 textSelection 会把整段变成 I-beam，盖掉 AttributedString link
         // 自带的 pointing-hand；回答里的外链 / `[S1]` 引用点不开「可点」反馈。
         // 整段复制走消息底栏 CopyFeedbackButton，不依赖拖选。
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: MarkdownTypography.blockSpacing(
+            scale: interfaceScale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0
+        )) {
             ForEach(Array(RAGMarkdownTableParser.split(content).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .markdown(let markdown):
@@ -70,7 +72,11 @@ struct RAGMarkdownText: View {
     @ViewBuilder
     private func markdownView(_ markdown: String) -> some View {
         Markdown(Self.prepareForDisplay(markdown, citations: citations))
-            .markdownTheme(ragAnswerTheme)
+            .markdownTheme(RAGMarkdownTheme.content(
+                scale: interfaceScale,
+                adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0,
+                showsCodeCopy: true
+            ))
             .markdownInlineImageProvider(
                 RAGRepositoryAvatarInlineImageProvider(
                     displaySize: interfaceScale.scaled(14)
@@ -198,45 +204,25 @@ struct RAGMarkdownText: View {
         return path[0].caseInsensitiveCompare(owner) == .orderedSame
             && path[1].caseInsensitiveCompare(repository) == .orderedSame
     }
-    /// RAG 回答专用主题：段落/列表更疏；每次构建避免 Theme 非 Sendable 静态存储告警。
-    private var ragAnswerTheme: Theme {
-        MarkdownTypography.theme(scale: interfaceScale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0)
-            .text {
-                ForegroundColor(.primary)
-                // MarkdownUI 使用自己的 FontProperties，不读取外层 SwiftUI font。
-                // 必须在 theme 内显式绑定回答字号，完成态与流式冻结块才会同步生效。
-                FontSize(MarkdownTypography.bodyFontSize(scale: interfaceScale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0))
-            }
-            .code {
-                FontFamilyVariant(.monospaced)
-                FontSize(.em(MarkdownTypography.inlineCodeRatio))
-                BackgroundColor(.secondary.opacity(0.12))
-            }
+}
+
+/// 回答、证据弹层与分片详情共用横向滚动和语义表格。复制操作随回答入口启用。
+enum RAGMarkdownTheme {
+    @MainActor
+    static func content(scale: InterfaceScale, adjustment: Int, showsCodeCopy: Bool = false) -> Theme {
+        let bodySize = MarkdownTypography.bodyFontSize(scale: scale, adjustment: adjustment)
+        return MarkdownTypography.theme(scale: scale, adjustment: adjustment, inlineCodeBackground: .secondary.opacity(0.12))
             .link {
                 ForegroundColor(.accentColor)
-            }
-            .paragraph { configuration in
-                configuration.label
-                    .fixedSize(horizontal: false, vertical: true)
-                    .relativeLineSpacing(.em(0.22))
-                    .markdownMargin(top: .zero, bottom: .em(0.95))
-            }
-            .list { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.2), bottom: .em(0.95))
-            }
-            .listItem { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.45))
             }
             .codeBlock { configuration in
                 RAGCodeBlockView(
                     configuration: configuration,
-                    interfaceScale: interfaceScale
+                    interfaceScale: scale,
+                    bodySize: bodySize,
+                    showsCopy: showsCodeCopy
                 )
             }
-            // 默认 Theme 表格几乎无内边距 + 全网格描边，宽表/多列时贴边难读。
-            // 对齐 DocC 横线分隔 + GitHub 内边距：表头加重、斑马纹、宽表可横向滚。
             .table { configuration in
                 ScrollView(.horizontal, showsIndicators: true) {
                     configuration.label
@@ -262,21 +248,7 @@ struct RAGMarkdownText: View {
                                 .stroke(Color.secondary.opacity(0.22), lineWidth: 0.5)
                         )
                 }
-                .markdownMargin(top: .em(0.25), bottom: .em(0.95))
-            }
-            .tableCell { configuration in
-                configuration.label
-                    .markdownTextStyle {
-                        if configuration.row == 0 {
-                            FontWeight(.semibold)
-                        }
-                        // 背景交给 tableBackgroundStyle，避免 Text 再铺一层抢斑马纹。
-                        BackgroundColor(nil)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .relativeLineSpacing(.em(0.18))
+                .markdownMargin(bottom: .em(MarkdownTypography.Layout.blockSpacing))
             }
     }
 }
@@ -335,6 +307,8 @@ private enum RAGRepositoryAvatarError: Error {
 private struct RAGCodeBlockView: View {
     let configuration: CodeBlockConfiguration
     let interfaceScale: InterfaceScale
+    let bodySize: CGFloat
+    let showsCopy: Bool
 
     private var language: String {
         let raw = configuration.language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -343,35 +317,28 @@ private struct RAGCodeBlockView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(language)
-                    .font(interfaceScale.font(.captionSmall, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                CopyFeedbackButton(
-                    providesContent: { configuration.content },
-                    tooltip: "rag.workspace.code.copy"
-                ) { didCopy in
-                    Image(systemName: didCopy ? "checkmark.circle.fill" : "doc.on.doc")
-                        .font(interfaceScale.font(size: 12, weight: .medium))
-                        .foregroundStyle(didCopy ? Color.green : .secondary)
-                        .frame(width: 20, height: 20)
+            if showsCopy {
+                HStack(spacing: 8) {
+                    Text(language)
+                        .font(interfaceScale.font(.captionSmall, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    CopyFeedbackButton(
+                        providesContent: { configuration.content },
+                        tooltip: "rag.workspace.code.copy"
+                    ) { didCopy in
+                        Image(systemName: didCopy ? "checkmark.circle.fill" : "doc.on.doc")
+                            .font(interfaceScale.font(size: 12, weight: .medium))
+                            .foregroundStyle(didCopy ? Color.green : .secondary)
+                            .frame(width: 20, height: 20)
+                    }
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
 
             ScrollView(.horizontal, showsIndicators: true) {
-                configuration.label
-                    .fixedSize(horizontal: false, vertical: true)
-                    .relativeLineSpacing(.em(0.15))
-                    .markdownTextStyle {
-                        FontFamilyVariant(.monospaced)
-                        FontSize(.em(MarkdownTypography.codeBlockRatio))
-                        BackgroundColor(nil)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                MarkdownTypography.codeBlockLabel(configuration, bodySize: bodySize)
             }
         }
         .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -379,7 +346,7 @@ private struct RAGCodeBlockView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(Color.secondary.opacity(0.22), lineWidth: 0.5)
         )
-        .markdownMargin(top: .em(0.35), bottom: .em(0.95))
+        .markdownMargin(bottom: .em(MarkdownTypography.Layout.blockSpacing))
     }
 }
 

@@ -129,7 +129,9 @@ struct RAGCitationChunkPopoverContent: View {
 
             ScrollView {
                 Markdown(chunk.content)
-                    .markdownTheme(chunkMarkdownTheme(scale: interfaceScale))
+                    .markdownTheme(RAGMarkdownTheme.content(
+                        scale: interfaceScale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0
+                    ))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -152,127 +154,6 @@ struct RAGCitationChunkPopoverContent: View {
             return .handled
         })
         .appLocaleEnvironment()
-    }
-
-    /// 弹层内 Markdown：比回答正文更紧，适合 400pt 宽的证据窗口。
-    private func chunkMarkdownTheme(scale: InterfaceScale) -> Theme {
-        MarkdownTypography.theme(scale: scale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0)
-            .text {
-                ForegroundColor(.primary)
-                FontSize(MarkdownTypography.bodyFontSize(scale: scale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0))
-            }
-            .code {
-                FontFamilyVariant(.monospaced)
-                FontSize(.em(MarkdownTypography.inlineCodeRatio))
-                BackgroundColor(.secondary.opacity(0.12))
-            }
-            .link {
-                ForegroundColor(.accentColor)
-            }
-            .heading1 { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.4), bottom: .em(0.25))
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(MarkdownTypography.Heading.h1.ratio))
-                    }
-            }
-            .heading2 { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.35), bottom: .em(0.2))
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(MarkdownTypography.Heading.h2.ratio))
-                    }
-            }
-            .heading3 { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.3), bottom: .em(0.15))
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(MarkdownTypography.Heading.h3.ratio))
-                    }
-            }
-            .paragraph { configuration in
-                configuration.label
-                    .fixedSize(horizontal: false, vertical: true)
-                    .relativeLineSpacing(.em(0.18))
-                    .markdownMargin(top: .zero, bottom: .em(0.55))
-            }
-            .list { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.1), bottom: .em(0.55))
-            }
-            .listItem { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.25))
-            }
-            .codeBlock { configuration in
-                // 分片内容可能来自 README 配置样例；代码块需要独立容器，否则窄 popover
-                // 里 fenced code 会和正文混在一起，截图里的 YAML 就属于这种情况。
-                ScrollView(.horizontal, showsIndicators: true) {
-                    configuration.label
-                        .fixedSize(horizontal: false, vertical: true)
-                        .relativeLineSpacing(.em(0.12))
-                        .markdownTextStyle {
-                            FontFamilyVariant(.monospaced)
-                            FontSize(.em(MarkdownTypography.codeBlockRatio))
-                            BackgroundColor(nil)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                }
-                .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.secondary.opacity(0.22), lineWidth: 0.5)
-                )
-                .markdownMargin(top: .em(0.2), bottom: .em(0.55))
-            }
-            // 默认 Theme 表格几乎无内边距 + 全网格描边，在 400pt 窄窗里会挤成截图那样。
-            // 与回答正文主题（RAGMarkdownText.ragAnswerTheme）对齐：横线分隔 + 斑马纹 +
-            // 表头加重，宽表由外层横向滚动而不是把列压扁；单元格内边距按窄窗收紧。
-            .table { configuration in
-                ScrollView(.horizontal, showsIndicators: true) {
-                    configuration.label
-                        // 让表格按内容固有宽度布局；过宽时由外层横向滚动，不把列压扁。
-                        .fixedSize(horizontal: true, vertical: true)
-                        .markdownTableBorderStyle(
-                            TableBorderStyle(
-                                .horizontalBorders,
-                                color: Color.secondary.opacity(0.35),
-                                width: 0.5
-                            )
-                        )
-                        .markdownTableBackgroundStyle(
-                            .alternatingRows(
-                                Color.clear,
-                                Color.primary.opacity(0.04),
-                                header: Color.primary.opacity(0.08)
-                            )
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(Color.secondary.opacity(0.22), lineWidth: 0.5)
-                        )
-                }
-                .markdownMargin(top: .em(0.2), bottom: .em(0.55))
-            }
-            .tableCell { configuration in
-                configuration.label
-                    .markdownTextStyle {
-                        if configuration.row == 0 {
-                            FontWeight(.semibold)
-                        }
-                        // 背景交给 tableBackgroundStyle，避免 Text 再铺一层抢斑马纹。
-                        BackgroundColor(nil)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .relativeLineSpacing(.em(0.16))
-            }
     }
 }
 

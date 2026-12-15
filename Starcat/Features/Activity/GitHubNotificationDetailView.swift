@@ -1127,6 +1127,7 @@ struct GitHubNotificationCommentCard: View, @MainActor Equatable {
     @State private var measuredEditorHeight: CGFloat = 0
 
     @Environment(AppDependencies.self) private var dependencies
+    @Environment(\.starcatInterfaceScale) private var interfaceScale
 
     private var relevantTranslations: [ReadmeRenderedTranslation] {
         // 父视图已经按 segmentId 过滤，避免每个翻译分段让所有评论卡片失效。
@@ -1183,7 +1184,7 @@ struct GitHubNotificationCommentCard: View, @MainActor Equatable {
 
             if let issueTitle, !issueTitle.isEmpty {
                 Text(verbatim: issueTitle)
-                    .font(.title2.weight(.semibold))
+                    .font(interfaceScale.font(.panelTitle))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -1209,7 +1210,7 @@ struct GitHubNotificationCommentCard: View, @MainActor Equatable {
                     .padding(12)
             } else if isOpeningPost {
                 Text("activity.notification.detail.noDescription")
-                    .font(.callout)
+                    .starcatMarkdownBodyFont()
                     .foregroundStyle(.secondary)
                     .padding(12)
             }
@@ -1264,7 +1265,9 @@ struct GitHubNotificationCommentCard: View, @MainActor Equatable {
     @ViewBuilder
     private var commentBody: some View {
         if isShowingTranslation, !blocks.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: MarkdownTypography.blockSpacing(
+                scale: interfaceScale, adjustment: dependencies.settings.readmeFontSizeAdjustment
+            )) {
                 ForEach(blocks, id: \.id) { block in
                     translatedBlock(block)
                 }
@@ -1331,7 +1334,7 @@ struct GitHubNotificationCommentCard: View, @MainActor Equatable {
                 )
                 if let translated, !translated.isEmpty {
                     Text(translated)
-                        .font(.body)
+                        .starcatMarkdownBodyFont()
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .transition(.asymmetric(
@@ -1490,11 +1493,11 @@ struct GitHubNotificationCommentCard: View, @MainActor Equatable {
     }
 
     private var editEditorMaxHeight: CGFloat {
-        ceil(editFont.pointSize * 12)
+        ImagePasteTextView.contentHeight(lines: 8, font: editFont)
     }
 
     private var editEditorHeight: CGFloat {
-        let minHeight = ceil(editFont.pointSize * 4)
+        let minHeight = ImagePasteTextView.contentHeight(lines: 3, font: editFont)
         let measured = measuredEditorHeight > 0 ? measuredEditorHeight : minHeight
         return min(max(measured, minHeight), editEditorMaxHeight)
     }
@@ -2400,17 +2403,12 @@ private struct GitHubNotificationCommentComposer: View {
         )
     }
 
-    private var composerLineHeight: CGFloat {
-        let font = composerFont
-        return font.ascender - font.descender + font.leading
-    }
-
     private var composerMinHeight: CGFloat {
-        ceil(composerLineHeight * 3 + ImagePasteTextView.contentInset.height * 2)
+        ImagePasteTextView.contentHeight(lines: 3, font: composerFont)
     }
 
     private var composerCollapsedMaxHeight: CGFloat {
-        ceil(composerLineHeight * 8 + ImagePasteTextView.contentInset.height * 2)
+        ImagePasteTextView.contentHeight(lines: 8, font: composerFont)
     }
 
     private var composerEditorHeight: CGFloat {
@@ -2431,8 +2429,7 @@ private struct GitHubNotificationCommentComposer: View {
                     } else {
                         GitHubNotificationMarkdown(
                             content: draft,
-                            repositoryFullName: repositoryFullName,
-                            baseline: .compact
+                            repositoryFullName: repositoryFullName
                         )
                     }
                 }
@@ -2925,7 +2922,6 @@ private struct GitHubNotificationCommentComposer: View {
 private struct GitHubNotificationMarkdown: View {
     let content: String
     let repositoryFullName: String
-    var baseline: MarkdownTypography.BodyBaseline = .standard
 
     var body: some View {
         Markdown(
@@ -2934,7 +2930,7 @@ private struct GitHubNotificationMarkdown: View {
                 repositoryFullName: repositoryFullName
             )
         )
-        .starcatMarkdownStyle(baseline: baseline)
+        .starcatMarkdownStyle()
         .markdownImageProvider(GitHubNotificationImageProvider())
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.openURL, OpenURLAction { url in

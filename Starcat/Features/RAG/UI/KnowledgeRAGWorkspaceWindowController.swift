@@ -3263,7 +3263,9 @@ private struct KnowledgeRAGChunkEditor: View {
                     // 只读详情走 Markdown；编辑态仍用 TextEditor 改原文。
                     ScrollView {
                         Markdown(content)
-                            .markdownTheme(readOnlyChunkMarkdownTheme(scale: interfaceScale))
+                            .markdownTheme(RAGMarkdownTheme.content(
+                                scale: interfaceScale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0
+                            ))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(8)
@@ -3399,116 +3401,6 @@ private struct KnowledgeRAGChunkEditor: View {
         } catch {
             saveErrorMessage = error.localizedDescription
         }
-    }
-
-    /// 与证据 popover 同分片 Markdown 气质，略放大以适配 680 详情窗。
-    private func readOnlyChunkMarkdownTheme(scale: InterfaceScale) -> Theme {
-        MarkdownTypography.theme(scale: scale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0)
-            .text {
-                ForegroundColor(.primary)
-                FontSize(MarkdownTypography.bodyFontSize(scale: scale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0))
-            }
-            .code {
-                FontFamilyVariant(.monospaced)
-                FontSize(.em(MarkdownTypography.inlineCodeRatio))
-                BackgroundColor(.secondary.opacity(0.12))
-            }
-            .link {
-                ForegroundColor(.accentColor)
-            }
-            .heading1 { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.4), bottom: .em(0.25))
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(MarkdownTypography.Heading.h1.ratio))
-                    }
-            }
-            .heading2 { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.35), bottom: .em(0.2))
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(MarkdownTypography.Heading.h2.ratio))
-                    }
-            }
-            .heading3 { configuration in
-                configuration.label
-                    .markdownMargin(top: .em(0.3), bottom: .em(0.15))
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(MarkdownTypography.Heading.h3.ratio))
-                    }
-            }
-            .paragraph { configuration in
-                configuration.label
-                    .fixedSize(horizontal: false, vertical: true)
-                    .relativeLineSpacing(.em(0.18))
-                    .markdownMargin(top: .zero, bottom: .em(0.55))
-            }
-            .codeBlock { configuration in
-                // 只读详情用于核对原始分片，配置片段必须保留代码块边界和长行滚动；
-                // 否则用户会误以为 Markdown fence 没被识别。
-                ScrollView(.horizontal, showsIndicators: true) {
-                    configuration.label
-                        .fixedSize(horizontal: false, vertical: true)
-                        .relativeLineSpacing(.em(0.14))
-                        .markdownTextStyle {
-                            FontFamilyVariant(.monospaced)
-                            FontSize(.em(MarkdownTypography.codeBlockRatio))
-                            BackgroundColor(nil)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                }
-                .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.secondary.opacity(0.22), lineWidth: 0.5)
-                )
-                .markdownMargin(top: .em(0.25), bottom: .em(0.55))
-            }
-            // 与证据 popover / 回答正文主题对齐：横线分隔 + 斑马纹 + 表头加重；
-            // 680 详情窗比 400pt popover 宽，单元格内边距用正文档 12/8。
-            .table { configuration in
-                ScrollView(.horizontal, showsIndicators: true) {
-                    configuration.label
-                        .fixedSize(horizontal: true, vertical: true)
-                        .markdownTableBorderStyle(
-                            TableBorderStyle(
-                                .horizontalBorders,
-                                color: Color.secondary.opacity(0.35),
-                                width: 0.5
-                            )
-                        )
-                        .markdownTableBackgroundStyle(
-                            .alternatingRows(
-                                Color.clear,
-                                Color.primary.opacity(0.04),
-                                header: Color.primary.opacity(0.08)
-                            )
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(Color.secondary.opacity(0.22), lineWidth: 0.5)
-                        )
-                }
-                .markdownMargin(top: .em(0.25), bottom: .em(0.55))
-            }
-            .tableCell { configuration in
-                configuration.label
-                    .markdownTextStyle {
-                        if configuration.row == 0 {
-                            FontWeight(.semibold)
-                        }
-                        BackgroundColor(nil)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .relativeLineSpacing(.em(0.18))
-            }
     }
 }
 

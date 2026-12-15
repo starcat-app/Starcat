@@ -214,6 +214,11 @@ final class ImagePasteMeasuringScrollView: NSScrollView {
 
 final class ImagePasteTextView: NSTextView {
     static let contentInset = NSSize(width: 8, height: 8)
+
+    /// 折叠态的最小、最大高度按实际输入行高计算，否则字号变大后可见行数会减少。
+    static func contentHeight(lines: CGFloat, font: NSFont) -> CGFloat {
+        ceil(MarkdownTypography.bodyLineHeight(fontSize: font.pointSize) * lines + contentInset.height * 2)
+    }
     var placeholder = ""
     var onPasteImage: ((GitHubClipboardImage.Payload, String) -> Void)?
     var onPasteImageError: ((GitHubUserAttachmentError) -> Void)?
@@ -260,13 +265,6 @@ final class ImagePasteTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard string.isEmpty, !placeholder.isEmpty else { return }
-        placeholder.draw(
-            at: NSPoint(x: textContainerInset.width, y: textContainerInset.height),
-            withAttributes: [
-                .font: font ?? MarkdownTypography.nativeFont(scale: .standard),
-                .foregroundColor: NSColor.placeholderTextColor
-            ]
-        )
+        MarkdownTypography.drawEditorPlaceholder(placeholder, in: self)
     }
 }

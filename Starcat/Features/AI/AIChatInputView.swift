@@ -531,7 +531,8 @@ private final class AIChatIntrinsicScrollView: NSScrollView {
               let textContainer = textView.textContainer else { return }
 
         layoutManager.ensureLayout(for: textContainer)
-        let lineHeight = layoutManager.defaultLineHeight(for: textView.font ?? AIChatEditorMetrics.defaultFont)
+        let font = textView.font ?? AIChatEditorMetrics.defaultFont
+        let lineHeight = max(layoutManager.defaultLineHeight(for: font), MarkdownTypography.bodyLineHeight(fontSize: font.pointSize))
         let contentHeight = ceil(layoutManager.usedRect(for: textContainer).height + textView.textContainerInset.height * 2)
         let minimumHeight = lineHeight * AIChatEditorMetrics.minimumLines + AIChatEditorMetrics.verticalInset
         let maximumHeight = lineHeight * AIChatEditorMetrics.maximumLines + AIChatEditorMetrics.verticalInset
@@ -568,16 +569,7 @@ private final class AIChatTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard string.isEmpty, !placeholder.isEmpty else { return }
-
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font ?? AIChatEditorMetrics.defaultFont,
-            .foregroundColor: NSColor.placeholderTextColor
-        ]
-        placeholder.draw(
-            at: NSPoint(x: textContainerInset.width, y: textContainerInset.height),
-            withAttributes: attributes
-        )
+        MarkdownTypography.drawEditorPlaceholder(placeholder, in: self)
     }
 }
 

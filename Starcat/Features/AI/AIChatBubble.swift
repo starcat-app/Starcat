@@ -384,21 +384,24 @@ struct AIStreamingChatBubble: View {
     let reasoning: StreamingReasoningSnapshot?
     let liveReasoningSession: RAGStreamingPlainTextSession?
     @Environment(\.starcatInterfaceScale) private var interfaceScale
+    @Environment(AppSettings.self) private var settings: AppSettings?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-                AIChatAssistantHeader(startedAt: snapshot.timestamp, isStreaming: true)
-                // ViewModel 在发送瞬间就创建 snapshot，因此这里永远是同一个 Think 步骤，
-                // 不再退回旧的 ProgressView + “思考中…”占位。
-                AIChatReasoningDisclosure(
-                    content: reasoning?.text ?? "",
-                    isStreaming: reasoning?.isStreaming ?? true,
-                    startedAt: reasoning?.startedAt,
-                    completedAt: reasoning?.completedAt,
-                    liveSession: liveReasoningSession
-                )
+            AIChatAssistantHeader(startedAt: snapshot.timestamp, isStreaming: true)
+            // ViewModel 在发送时创建 snapshot，让思考步骤在首个 token 到达前后保持同一视图。
+            AIChatReasoningDisclosure(
+                content: reasoning?.text ?? "",
+                isStreaming: reasoning?.isStreaming ?? true,
+                startedAt: reasoning?.startedAt,
+                completedAt: reasoning?.completedAt,
+                liveSession: liveReasoningSession
+            )
 
-                if !snapshot.isEmpty {
+            if !snapshot.isEmpty {
+                VStack(alignment: .leading, spacing: MarkdownTypography.blockSpacing(
+                    scale: interfaceScale, adjustment: settings?.readmeFontSizeAdjustment ?? 0
+                )) {
                     ForEach(snapshot.stableMarkdownChunks.indices, id: \.self) { index in
                         StableStreamingMarkdownChunk(markdown: snapshot.stableMarkdownChunks[index])
                             .equatable()
@@ -408,10 +411,11 @@ struct AIStreamingChatBubble: View {
                         // 尾部结构仍可能被下一个 token 改写（代码围栏、列表、强调等），
                         // 中间态用纯文本换取稳定帧率；完成后整条消息恢复完整 Markdown。
                         Text(snapshot.liveTail)
-                            .starcatMarkdownBodyFont(baseline: .compact)
+                            .starcatMarkdownBodyFont()
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 2)

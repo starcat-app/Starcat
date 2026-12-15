@@ -15,6 +15,7 @@ struct SkillContentView: View {
     let refreshID: UUID
     @Environment(\.starcatInterfaceScale) private var interfaceScale
     @Environment(\.starcatReduceMotion) private var reduceMotion
+    @Environment(AppSettings.self) private var settings: AppSettings?
     @Namespace private var selectionSpace
     @State private var snapshot: SkillContentSnapshot?
     @State private var loadedEntryID: UUID?
@@ -165,10 +166,20 @@ struct SkillContentView: View {
                             }
                             switch content {
                             case .text(let text):
-                                if (preview.file ?? selectedFile ?? "").lowercased().hasSuffix(".md") {
+                                let path = preview.file ?? selectedFile ?? ""
+                                if path.lowercased().hasSuffix(".md") {
                                     markdown(text)
                                 } else {
-                                    RepoFileSourcePreview(text: text).frame(minHeight: 320)
+                                    let isMarkdown = RepoFileMarkdownRenderer.supports(fileName: path)
+                                    RepoFileSourcePreview(
+                                        text: text,
+                                        editingFont: isMarkdown ? MarkdownTypography.nativeFont(
+                                            scale: interfaceScale, adjustment: settings?.readmeFontSizeAdjustment ?? 0,
+                                            design: .monospaced
+                                        ) : nil,
+                                        usesMarkdownLayout: isMarkdown
+                                    )
+                                    .frame(minHeight: 320)
                                 }
                             case .binary:
                                 Text("repo.files.preview.binary").foregroundStyle(.secondary)

@@ -568,22 +568,7 @@ private struct RepoNoteTextEditor: NSViewRepresentable {
 
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
-            guard string.isEmpty, !hasMarkedText(), let font, let textContainer else { return }
-            let padding = textContainer.lineFragmentPadding
-            let origin = textContainerOrigin
-            (placeholder as NSString).draw(
-                with: NSRect(
-                    x: origin.x + padding, y: origin.y,
-                    width: max(0, textContainer.containerSize.width - 2 * padding),
-                    height: max(0, bounds.height - origin.y)
-                ),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [
-                    .font: font,
-                    .foregroundColor: NSColor.placeholderTextColor,
-                    .paragraphStyle: defaultParagraphStyle ?? NSParagraphStyle.default
-                ]
-            )
+            MarkdownTypography.drawEditorPlaceholder(placeholder, in: self)
         }
     }
 }

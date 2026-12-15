@@ -209,13 +209,6 @@ private final class AICommandTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard string.isEmpty, !placeholder.isEmpty else { return }
-        placeholder.draw(
-            at: NSPoint(x: textContainerInset.width, y: textContainerInset.height),
-            withAttributes: [
-                .font: font ?? MarkdownTypography.nativeFont(scale: .standard),
-                .foregroundColor: NSColor.placeholderTextColor
-            ]
-        )
+        MarkdownTypography.drawEditorPlaceholder(placeholder, in: self)
     }
 }

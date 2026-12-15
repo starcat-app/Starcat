@@ -566,10 +566,8 @@ struct ReadmeWebContentView: NSViewRepresentable {
         bodyFontSize: CGFloat,
         resourcePolicy: ReadmeResourcePolicy
     ) -> String {
-        let css = ReadmeCSS.full + "\n" + ReadmeMermaidDOM.css + "\n" + ReadmeTranslationDOM.css + "\n" + ReadmeStarHistoryDOM.css + "\n" + ReadmeCSS.readingVariables(
-            bodyFontSize: bodyFontSize,
-            lineHeight: readmeLineHeight
-        )
+        let css = ReadmeCSS.full + "\n" + ReadmeMermaidDOM.css + "\n" + ReadmeTranslationDOM.css + "\n"
+            + ReadmeStarHistoryDOM.css + "\n" + ReadmeCSS.readingVariables(bodyFontSize: bodyFontSize)
         let bodyClass = isDark ? "markdown-body dark" : "markdown-body"
         return """
         <!DOCTYPE html>
@@ -587,9 +585,6 @@ struct ReadmeWebContentView: NSViewRepresentable {
         </html>
         """
     }
-
-    /// README 是长文阅读区，标准档比列表正文更偏阅读舒适；用户设置的界面倍率仍统一生效。
-    private nonisolated static let readmeLineHeight: CGFloat = 1.62
 
     // MARK: - Coordinator
 
@@ -2828,13 +2823,12 @@ private enum ReadmeTranslationDOM {
     static let css = """
     .starcat-readme-translation {
         display: block;
-        margin: 0.42em 0 0.18em;
+        margin: \(MarkdownTypography.Layout.listItemSpacing)em 0 0;
         padding: 0.28em 0 0.28em 0.72em;
         border-left: 2px solid color-mix(in srgb, var(--color-accent-fg) 45%, transparent);
         color: var(--fgColor-muted, #656d76);
-        font-size: 0.92em;
         font-weight: 400;
-        line-height: 1.58;
+        line-height: \(MarkdownTypography.Layout.bodyLineHeight);
         white-space: pre-wrap;
     }
     .dark .starcat-readme-translation {
@@ -3185,7 +3179,7 @@ struct ReadmeKey: Equatable {
 /// - 完全离线（不引用任何 CDN）
 /// - 同时定义亮/暗变量，通过 body.dark 切换
 /// - 与 GitHub 渲染好的 HTML 类名对齐（.markdown-body / .highlight / .anchor 等）
-/// - 字体大小、行距与 GitHub 网页保持相近，方便用户上下文切换
+/// - 字号及块间距由 MarkdownTypography 提供，GitHub 外观和媒体布局留在阅读器
 /// - 暗色 `--code-bg` / `--border` 用半透明白相对系统窗底抬升，不用 GitHub 画布色
 enum ReadmeCSS {
     static let full: String = """
@@ -3234,8 +3228,8 @@ enum ReadmeCSS {
         background: transparent;
         color: var(--fg);
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-        font-size: var(--readme-body-font-size, 16px);
-        line-height: var(--readme-line-height, 1.62);
+        font-size: var(--readme-body-font-size, \(MarkdownTypography.BodyBaseline.standard.rawValue)px);
+        line-height: \(MarkdownTypography.Layout.bodyLineHeight);
         -webkit-text-size-adjust: 100%;
         -webkit-font-smoothing: antialiased;
     }
@@ -3244,35 +3238,9 @@ enum ReadmeCSS {
         padding: 16px 24px 64px 24px;
         word-wrap: break-word;
     }
-    /* 标题 */
-    .markdown-body h1,
-    .markdown-body h2,
-    .markdown-body h3,
-    .markdown-body h4,
-    .markdown-body h5,
-    .markdown-body h6 {
-        margin-top: 24px;
-        margin-bottom: 16px;
-        font-weight: 600;
-        line-height: 1.25;
-    }
-    .markdown-body h1 { font-size: \(MarkdownTypography.Heading.h1.ratio)em; border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
-    .markdown-body h2 { font-size: \(MarkdownTypography.Heading.h2.ratio)em; border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
-    .markdown-body h3 { font-size: \(MarkdownTypography.Heading.h3.ratio)em; }
-    .markdown-body h4 { font-size: \(MarkdownTypography.Heading.h4.ratio)em; }
-    .markdown-body h5 { font-size: \(MarkdownTypography.Heading.h5.ratio)em; }
-    .markdown-body h6 { font-size: \(MarkdownTypography.Heading.h6.ratio)em; color: var(--muted); }
-    /* 段落 / 列表 */
-    .markdown-body p,
-    .markdown-body ul,
-    .markdown-body ol,
-    .markdown-body blockquote,
-    .markdown-body table,
-    .markdown-body pre {
-        margin-top: 0;
-        margin-bottom: 16px;
-    }
-    .markdown-body ul, .markdown-body ol { padding-left: 2em; }
+    \(MarkdownTypography.webBlockStyles(in: ".markdown-body"))
+    .markdown-body :is(h1, h2) { border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
+    .markdown-body h6 { color: var(--muted); }
     /* 链接 */
     .markdown-body a { color: var(--link); text-decoration: none; }
     .markdown-body a:hover { text-decoration: underline; }
@@ -3282,17 +3250,14 @@ enum ReadmeCSS {
     .markdown-body code, .markdown-body tt {
         padding: 0.2em 0.4em;
         margin: 0;
-        font-size: \(MarkdownTypography.inlineCodeRatio * 100)%;
         background: var(--code-bg);
         border-radius: 6px;
         font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
     }
     .markdown-body pre {
-        padding: 12px 16px;
         overflow: auto;
         background: var(--code-bg);
         border-radius: 6px;
-        line-height: 1.45;
     }
     /* GitHub 带语言 fence 会包一层 .highlight；底色只画在外层，避免暗色 rgba 叠两次变黑 */
     .markdown-body .highlight {
@@ -3302,17 +3267,14 @@ enum ReadmeCSS {
     }
     .markdown-body .highlight pre {
         background: transparent;
-        margin-bottom: 0;
     }
     .markdown-body pre code {
         padding: 0;
         background: transparent;
         border-radius: 0;
-        font-size: \(MarkdownTypography.codeBlockRatio * 100)%;
     }
     /* 引用 */
     .markdown-body blockquote {
-        padding: 0 1em;
         color: var(--blockquote-fg);
         border-left: 0.25em solid var(--blockquote-border);
     }
@@ -3323,7 +3285,6 @@ enum ReadmeCSS {
         overflow: auto;
     }
     .markdown-body table th, .markdown-body table td {
-        padding: 6px 13px;
         border: 1px solid var(--border);
     }
     .markdown-body table tr:nth-child(2n) { background: var(--code-bg); }
@@ -3576,11 +3537,10 @@ enum ReadmeCSS {
 
     /// README 文档由 WebKit 渲染，不能直接套 SwiftUI `Font`；这里用 CSS variables
     /// 把 Starcat 的 `InterfaceScale` 注入 GFM 样式，同时保留标题和代码块的 em 层级。
-    static func readingVariables(bodyFontSize: CGFloat, lineHeight: CGFloat) -> String {
+    static func readingVariables(bodyFontSize: CGFloat) -> String {
         """
         :root {
             --readme-body-font-size: \(cssPixels(bodyFontSize));
-            --readme-line-height: \(String(format: "%.2f", Double(lineHeight)));
         }
         """
     }

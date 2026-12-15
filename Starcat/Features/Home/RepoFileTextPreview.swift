@@ -20,6 +20,8 @@ struct RepoFileTextPreview: View {
     var translationMode: ReadmeTranslationMode? = nil
     @State private var renderedID: String?
     @Environment(\.starcatReduceMotion) private var reduceMotion
+    @Environment(\.starcatInterfaceScale) private var scale
+    @Environment(AppSettings.self) private var settings: AppSettings?
 
     private var document: RepoFileMarkdownDocument? {
         if case .ready(let document) = markdown { return document }
@@ -32,8 +34,15 @@ struct RepoFileTextPreview: View {
     }
 
     var body: some View {
+        let isMarkdown = markdown != .idle
         ZStack {
-            RepoFileSourcePreview(text: text)
+            RepoFileSourcePreview(
+                text: text,
+                editingFont: isMarkdown ? MarkdownTypography.nativeFont(
+                    scale: scale, adjustment: settings?.readmeFontSizeAdjustment ?? 0, design: .monospaced
+                ) : nil,
+                usesMarkdownLayout: isMarkdown
+            )
                 .opacity(showsSource ? 1 : 0)
                 .allowsHitTesting(showsSource)
                 .accessibilityHidden(!showsSource)
@@ -53,7 +62,8 @@ struct RepoFileTextPreview: View {
                     },
                     onDocumentFailed: onFailure,
                     registersFindShortcut: false,
-                    allowsSameDocumentAnchors: true
+                    allowsSameDocumentAnchors: true,
+                    bodyBaseline: .compact
                 )
                 .opacity(!showsSource && renderedID == document.id ? 1 : 0)
                 .allowsHitTesting(!showsSource && renderedID == document.id)

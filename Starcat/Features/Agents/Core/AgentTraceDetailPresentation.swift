@@ -815,26 +815,14 @@ struct AgentTraceMarkdownText: View {
     }
 
     private var traceTheme: Theme {
-        MarkdownTypography.theme(scale: interfaceScale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0)
-            .text {
-                ForegroundColor(tone == .primary ? .primary : .secondary)
-                FontSize(MarkdownTypography.bodyFontSize(scale: interfaceScale, adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0))
-            }
-            .code {
-                FontFamilyVariant(.monospaced)
-                FontSize(.em(MarkdownTypography.inlineCodeRatio))
-                BackgroundColor(.secondary.opacity(0.10))
-            }
+        MarkdownTypography.theme(
+            scale: interfaceScale,
+            adjustment: markdownSettings?.readmeFontSizeAdjustment ?? 0,
+            foreground: tone == .primary ? .primary : .secondary,
+            inlineCodeBackground: .secondary.opacity(0.10)
+        )
             .link {
                 ForegroundColor(.accentColor)
-            }
-            .paragraph { configuration in
-                configuration.label
-                    .markdownMargin(top: .zero, bottom: .em(0.3))
-            }
-            .list { configuration in
-                configuration.label
-                    .markdownMargin(top: .zero, bottom: .em(0.3))
             }
     }
 }

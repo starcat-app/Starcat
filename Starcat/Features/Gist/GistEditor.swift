@@ -471,11 +471,12 @@ private struct GistEditorView: View {
     @ViewBuilder
     private func bodyEditor(_ file: GistEditorSession.File) -> some View {
         if let text = file.text {
-            let size = MarkdownTypography.bodyFontSize(
-                scale: scale, adjustment: dependencies.settings.readmeFontSizeAdjustment, baseline: .compact
+            let font = MarkdownTypography.nativeFont(
+                scale: scale, adjustment: dependencies.settings.readmeFontSizeAdjustment, design: .monospaced
             )
             RepoFileSourcePreview(
-                text: text, editingFont: .monospacedSystemFont(ofSize: size, weight: .regular),
+                text: text, editingFont: font,
+                usesMarkdownLayout: RepoFileMarkdownRenderer.supports(fileName: file.name),
                 syntax: GistFileSyntax.resolve(fileName: file.name, language: file.sourceLanguage, text: text),
                 showsLineNumbers: false, viewport: file.viewport,
                 onEdit: editor.isSaving ? nil : { value in

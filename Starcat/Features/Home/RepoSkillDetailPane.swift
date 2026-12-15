@@ -596,13 +596,20 @@ struct RepoSkillDetailPane: View {
                         ? settings.readmeTranslationMode : nil,
                     onDocumentReady: revealManifest,
                     registersFindShortcut: tab == .manifest && isContentInteractive
-                        && !showsManifestSource && previewedFile == nil
+                        && !showsManifestSource && previewedFile == nil,
+                    bodyBaseline: .compact
                 )
                 .opacity(showsManifestSource ? 0 : 1)
                 .allowsHitTesting(!showsManifestSource)
                 .accessibilityHidden(showsManifestSource)
                 if showsManifestSource {
-                    RepoFileSourcePreview(text: contentSkill.manifest)
+                    RepoFileSourcePreview(
+                        text: contentSkill.manifest,
+                        editingFont: MarkdownTypography.nativeFont(
+                            scale: interfaceScale, adjustment: settings.readmeFontSizeAdjustment, design: .monospaced
+                        ),
+                        usesMarkdownLayout: true
+                    )
                         .transition(.opacity)
                 }
             }

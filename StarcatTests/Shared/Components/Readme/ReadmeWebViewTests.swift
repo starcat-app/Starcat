@@ -197,7 +197,7 @@ struct ReadmeWebViewTests {
         #expect(largeHTML.contains("--readme-body-font-size: 18.56px;"))
         #expect(adjustedHTML.contains("--readme-body-font-size: 18.00px;"))
         #expect(standardHTML.contains("font-size: var(--readme-body-font-size, 16px);"))
-        #expect(standardHTML.contains("line-height: var(--readme-line-height, 1.62);"))
+        #expect(standardHTML.contains("line-height: 1.62;"))
     }
 
     @Test("README 在正文后提供隐藏的 Star History placeholder")

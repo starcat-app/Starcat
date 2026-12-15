@@ -205,6 +205,7 @@ struct DailyRadarMarkdownView: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.starcatInterfaceScale) private var scale
     @Environment(\.starcatReduceMotion) private var reduceMotion
+    @Environment(AppSettings.self) private var settings: AppSettings?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -228,14 +229,23 @@ struct DailyRadarMarkdownView: NSViewRepresentable {
         context.coordinator.parent = self
         // Reader 的骨架覆盖/透明度变化不一定引发布局；下一轮重取裁切区，不在 update 中回写状态。
         (webView as? PassthroughWebView)?.scheduleVisibilityUpdate()
-        let key = "\(identity)|\(colorScheme)|\(scale.scaled(16))|\(reduceMotion)"
-        guard context.coordinator.identity != key else { return }
-        context.coordinator.identity = key
+        let fontSize = MarkdownTypography.bodyFontSize(
+            scale: scale, adjustment: settings?.readmeFontSizeAdjustment ?? 0, baseline: .standard
+        )
+        let coordinator = context.coordinator
+        let key = "\(identity)|\(colorScheme)|\(reduceMotion)"
+        if coordinator.identity == key {
+            coordinator.updateFontSize(fontSize)
+            return
+        }
+
+        coordinator.identity = key
         let session = UUID().uuidString
-        context.coordinator.session = session
+        coordinator.session = session
+        coordinator.fontSize = fontSize
         let document = DailyRadarMarkdownDocument.render(
             markdown, session: session, dark: colorScheme == .dark,
-            fontSize: scale.scaled(16), reduceMotion: reduceMotion
+            fontSize: fontSize, reduceMotion: reduceMotion
         )
         webView.loadHTMLString(document, baseURL: nil)
     }
@@ -376,6 +386,7 @@ struct DailyRadarMarkdownView: NSViewRepresentable {
         private var readySession: String?
         private var lastPublishedRange: CGRect?
         private var hasPendingImages = true
+        var fontSize: CGFloat = 0
 
         init(parent: DailyRadarMarkdownView) { self.parent = parent }
 
@@ -404,9 +415,23 @@ struct DailyRadarMarkdownView: NSViewRepresentable {
             }
             if readySession != session {
                 readySession = session
+                applyFontSize()
                 parent.onReady()
             }
             publishVisibleRange()
+        }
+
+        /// 字号改变时由原文档重新测高，保留当前图片和原生滚动位置。未就绪时等同一会话回报布局。
+        func updateFontSize(_ size: CGFloat) {
+            guard fontSize != size else { return }
+            fontSize = size
+            if readySession == session {
+                applyFontSize()
+            }
+        }
+
+        private func applyFontSize() {
+            webView?.evaluateJavaScript("document.documentElement.style.fontSize = '\(fontSize)px';", completionHandler: nil)
         }
 
         /// session 同时在 JS 端核对，防止导航切换时跨进程排队的旧可见范围启动新页面图片。
@@ -458,18 +483,18 @@ enum DailyRadarMarkdownDocument {
         <!doctype html><html><head><meta name="viewport" content="width=device-width">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https:; style-src 'unsafe-inline'; script-src 'nonce-\(session)'; base-uri 'none'; form-action 'none'">
         <style>
-        html{color-scheme:\(dark ? "dark" : "light");overflow:hidden}
-        body{margin:0;font:\(fontSize)px -apple-system;line-height:1.75;color:\(dark ? "#f5f5f7" : "#1d1d1f");overflow-wrap:anywhere}
+        html{color-scheme:\(dark ? "dark" : "light");overflow:hidden;font-size:\(fontSize)px}
+        body{margin:0;font-family:-apple-system;line-height:\(MarkdownTypography.Layout.bodyLineHeight);color:\(dark ? "#f5f5f7" : "#1d1d1f");overflow-wrap:anywhere}
         main{display:flow-root;min-height:1px}
-        h1,h2,h3{line-height:1.35;margin:1.5em 0 .6em}
-        p{margin:.8em 0}a{color:#007aff}img{max-width:100%;height:auto}
+        \(MarkdownTypography.webBlockStyles(in: "main"))
+        a{color:#007aff}img{max-width:100%;height:auto}
         a.repository{display:inline-flex;align-items:center;gap:.45em}
         img.repository-avatar{width:1.25em;height:1.25em;border-radius:50%;object-fit:cover;flex-shrink:0}
         pre,.table{overflow-x:auto;max-width:100%}
-        pre{padding:16px;background:\(dark ? "#2c2c2e" : "#f5f5f7");border-radius:8px}
-        code{font:0.88em ui-monospace,monospace}
+        pre{background:\(dark ? "#2c2c2e" : "#f5f5f7");border-radius:8px}
+        pre,code{font-family:ui-monospace,monospace}
         table{border-collapse:collapse;width:100%}
-        td,th{padding:8px 12px;border:1px solid \(dark ? "#444" : "#ddd");text-align:left;vertical-align:top}
+        td,th{border:1px solid \(dark ? "#444" : "#ddd");text-align:left;vertical-align:top}
         th,td.numeric{white-space:nowrap;overflow-wrap:normal;word-break:normal}
         /* 最小宽度随正文字号缩放，窄视口局部横滚，不牺牲指标列和长英文表头。 */
         table.metadata{table-layout:fixed;min-width:52em}
@@ -478,7 +503,7 @@ enum DailyRadarMarkdownDocument {
         table.metadata th:nth-child(3),table.metadata td:nth-child(3){width:13%}
         table.metadata th:nth-child(4),table.metadata td:nth-child(4){width:48%}
         table.metadata th:nth-child(2),table.metadata th:nth-child(3),table.metadata td:nth-child(2),table.metadata td:nth-child(3){overflow-wrap:normal;word-break:normal}
-        blockquote{margin-left:0;padding-left:16px;border-left:3px solid #888}
+        blockquote{border-left:3px solid #888}
         summary{cursor:pointer}details{padding:10px 0}
         \(imageStyles)
         </style></head>

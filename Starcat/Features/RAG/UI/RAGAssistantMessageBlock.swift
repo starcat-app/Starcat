@@ -213,6 +213,7 @@ struct RAGStreamingAssistantMessageBlock: View {
     let processingStartedAt: Date?
 
     @Environment(\.starcatInterfaceScale) private var interfaceScale
+    @Environment(AppSettings.self) private var settings: AppSettings?
 
     private var preparationSteps: [RAGExecutionStep] {
         executionTrace.filter { $0.kind != .generation }
@@ -263,17 +264,23 @@ struct RAGStreamingAssistantMessageBlock: View {
                 }
             }
 
-            ForEach(snapshot.stableMarkdownChunks.indices, id: \.self) { index in
-                RAGStableStreamingMarkdownChunk(markdown: snapshot.stableMarkdownChunks[index])
-                    .equatable()
-            }
+            if !snapshot.isEmpty {
+                VStack(alignment: .leading, spacing: MarkdownTypography.blockSpacing(
+                    scale: interfaceScale, adjustment: settings?.readmeFontSizeAdjustment ?? 0
+                )) {
+                    ForEach(snapshot.stableMarkdownChunks.indices, id: \.self) { index in
+                        RAGStableStreamingMarkdownChunk(markdown: snapshot.stableMarkdownChunks[index])
+                            .equatable()
+                    }
 
-            if !snapshot.liveTail.isEmpty {
-                // 尾部可能仍补全列表、强调或代码围栏；中间态不解析它，保证流式帧率。
-                // 这里不能启用 textSelection：macOS 会为每次变化重建 SelectionOverlay，
-                // 长回答可能把 SwiftUI 主线程拖入 AttributeGraph livelock。完成态仍可整条复制。
-                Text(snapshot.liveTail)
-                    .starcatMarkdownBodyFont()
+                    if !snapshot.liveTail.isEmpty {
+                        // 尾部可能仍补全列表、强调或代码围栏；中间态不解析它，保证流式帧率。
+                        // 这里不能启用 textSelection：macOS 会为每次变化重建 SelectionOverlay，
+                        // 长回答可能把 SwiftUI 主线程拖入 AttributeGraph livelock。完成态仍可整条复制。
+                        Text(snapshot.liveTail)
+                            .starcatMarkdownBodyFont()
+                    }
+                }
             }
 
             if !snapshot.isEmpty, let activityLabel, !activityLabel.isEmpty {

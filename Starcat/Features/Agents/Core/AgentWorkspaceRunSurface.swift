@@ -643,7 +643,7 @@ struct AgentWorkspaceRunSurface: View {
     }
 
     private var composerMinimumHeight: CGFloat {
-        let lineHeight = composerNSFont.ascender - composerNSFont.descender + composerNSFont.leading
+        let lineHeight = MarkdownTypography.bodyLineHeight(fontSize: composerNSFont.pointSize)
         return ceil(lineHeight * 2 + AICommandTextEditor.verticalInset * 2)
     }
 

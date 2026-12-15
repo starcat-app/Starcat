@@ -25,6 +25,8 @@ import SwiftUI
 struct ReleaseNotesView: View {
     @State private var expandedVersionIDs: Set<String> = []
     @State private var localeStore = LocaleStore.shared
+    @Environment(AppSettings.self) private var settings: AppSettings?
+    @Environment(\.starcatInterfaceScale) private var interfaceScale
 
     var body: some View {
         let document = ChangelogParser.parse(
@@ -67,6 +69,7 @@ struct ReleaseNotesView: View {
             .disclosureScrolling()
         }
         .background(Color(nsColor: .textBackgroundColor).opacity(0.52))
+        .environment(\.starcatInterfaceScale, settings?.interfaceScale ?? interfaceScale)
     }
 
     private func expansionBinding(for id: String) -> Binding<Bool> {
@@ -113,6 +116,8 @@ private struct ReleaseNotesVersionCard: View {
     let version: ChangelogVersion
     let isLatest: Bool
     @Binding var isExpanded: Bool
+    @Environment(\.starcatInterfaceScale) private var scale
+    @Environment(AppSettings.self) private var settings: AppSettings?
 
     var body: some View {
         DisclosureScrollTarget(isExpanded: $isExpanded) { toggleExpansion in
@@ -161,7 +166,10 @@ private struct ReleaseNotesVersionCard: View {
                 .starcatMarkdownStyle()
                 .textSelection(.enabled)
         } else {
-            VStack(alignment: .leading, spacing: 16) {
+            let bodySize = MarkdownTypography.bodyFontSize(
+                scale: scale, adjustment: settings?.readmeFontSizeAdjustment ?? 0
+            )
+            VStack(alignment: .leading, spacing: bodySize * MarkdownTypography.Layout.headingTop) {
                 if let summary = version.summary, summary.isEmpty == false {
                     ReleaseNotesInlineText(
                         raw: summary,
@@ -225,9 +233,13 @@ private struct ReleaseNotesVersionTitle: View {
 /// 单个 `###` 分类块：图标标题 + 条目列表。
 private struct ReleaseNotesSectionBlock: View {
     let section: ChangelogSection
+    @Environment(\.starcatInterfaceScale) private var scale
+    @Environment(AppSettings.self) private var settings: AppSettings?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let bodySize = MarkdownTypography.bodyFontSize(scale: scale, adjustment: settings?.readmeFontSizeAdjustment ?? 0)
+        let headingSize = bodySize * MarkdownTypography.Heading.h3.ratio
+        VStack(alignment: .leading, spacing: bodySize * MarkdownTypography.Layout.headingBottom) {
             HStack(spacing: 6) {
                 Image(systemName: section.kind.systemImage)
                     .font(.system(size: 13, weight: .semibold))
@@ -235,11 +247,15 @@ private struct ReleaseNotesSectionBlock: View {
                     .frame(width: 16, alignment: .center)
 
                 Text(section.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: headingSize, weight: .semibold))
+                    .lineSpacing(MarkdownTypography.extraLineSpacing(
+                        for: .systemFont(ofSize: headingSize, weight: .semibold),
+                        lineHeight: MarkdownTypography.Layout.headingLineHeight
+                    ))
                     .foregroundStyle(.primary)
             }
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: bodySize * MarkdownTypography.Layout.listItemSpacing) {
                 ForEach(section.items) { item in
                     ReleaseNotesItemRow(item: item)
                 }
@@ -295,9 +311,13 @@ private struct ReleaseNotesInlineText: View {
     let raw: String
     var weight: Font.Weight? = nil
     let baseColor: Color
+    @Environment(\.starcatInterfaceScale) private var scale
+    @Environment(AppSettings.self) private var settings: AppSettings?
 
     var body: some View {
-        Text(ReleaseNotesInlineMarkdown.attributed(raw, baseColor: baseColor))
+        let bodySize = MarkdownTypography.bodyFontSize(scale: scale, adjustment: settings?.readmeFontSizeAdjustment ?? 0)
+        let codeFont = Font.system(size: bodySize * MarkdownTypography.inlineCodeRatio, weight: weight, design: .monospaced)
+        Text(ReleaseNotesInlineMarkdown.attributed(raw, baseColor: baseColor, codeFont: codeFont))
             .starcatMarkdownBodyFont(weight: weight)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
@@ -309,7 +329,7 @@ private struct ReleaseNotesInlineText: View {
 ///
 /// 只启用 inline 语法；链接仅保留 http(s)，避免 `file:` / 自定义 scheme 被点开。
 enum ReleaseNotesInlineMarkdown {
-    static func attributed(_ raw: String, baseColor: Color) -> AttributedString {
+    static func attributed(_ raw: String, baseColor: Color, codeFont: Font? = nil) -> AttributedString {
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
         options.failurePolicy = .returnPartiallyParsedIfPossible
@@ -320,6 +340,9 @@ enum ReleaseNotesInlineMarkdown {
         // 先铺底色，再给合法链接上 accent，保证 secondary 正文里链接仍可辨认。
         for run in attributed.runs {
             let range = run.range
+            if let codeFont, run.inlinePresentationIntent?.contains(.code) == true {
+                attributed[range].font = codeFont
+            }
             if let url = run.link {
                 if isAllowedLink(url) {
                     attributed[range].foregroundColor = Color.accentColor

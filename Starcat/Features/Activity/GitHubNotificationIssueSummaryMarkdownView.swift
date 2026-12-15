@@ -14,18 +14,24 @@ struct GitHubNotificationIssueSummaryMarkdownView: View {
     let session: GitHubNotificationIssueSummarySession
 
     @State private var tail = ScrollTailController()
+    @Environment(\.starcatInterfaceScale) private var scale
+    @Environment(AppSettings.self) private var settings: AppSettings?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
                 if session.isGenerating {
                     if let snapshot = session.streamingPresentation {
-                        ForEach(snapshot.stableMarkdownChunks.indices, id: \.self) { index in
-                            IssueSummaryMarkdownChunk(markdown: snapshot.stableMarkdownChunks[index])
-                                .equatable()
-                        }
-                        if !snapshot.liveTail.isEmpty {
-                            IssueSummaryMarkdownChunk(markdown: snapshot.liveTail)
+                        VStack(alignment: .leading, spacing: MarkdownTypography.blockSpacing(
+                            scale: scale, adjustment: settings?.readmeFontSizeAdjustment ?? 0
+                        )) {
+                            ForEach(snapshot.stableMarkdownChunks.indices, id: \.self) { index in
+                                IssueSummaryMarkdownChunk(markdown: snapshot.stableMarkdownChunks[index])
+                                    .equatable()
+                            }
+                            if !snapshot.liveTail.isEmpty {
+                                IssueSummaryMarkdownChunk(markdown: snapshot.liveTail)
+                            }
                         }
                     }
                 } else {
@@ -66,45 +72,11 @@ struct GitHubNotificationIssueSummaryMarkdownView: View {
 private struct IssueSummaryMarkdownChunk: View, Equatable {
     let markdown: String
 
-    @Environment(\.starcatInterfaceScale) private var interfaceScale
-    @Environment(AppSettings.self) private var settings: AppSettings?
-
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.markdown == rhs.markdown }
 
     var body: some View {
         Markdown(markdown)
-            .markdownTheme(summaryTheme)
+            .starcatMarkdownStyle()
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// 紧凑标题和透明正文底色让 Markdown 融入原生弹层。
-    private var summaryTheme: Theme {
-        MarkdownTypography.theme(scale: interfaceScale, adjustment: settings?.readmeFontSizeAdjustment ?? 0)
-            .heading1 { configuration in
-                configuration.label
-                    .markdownTextStyle { FontWeight(.semibold); FontSize(.em(MarkdownTypography.Heading.h1.ratio)) }
-                    .markdownMargin(top: 8, bottom: 6)
-            }
-            .heading2 { configuration in
-                configuration.label
-                    .markdownTextStyle { FontWeight(.semibold); FontSize(.em(MarkdownTypography.Heading.h2.ratio)) }
-                    .markdownMargin(top: 8, bottom: 6)
-            }
-            .heading3 { configuration in
-                configuration.label
-                    .markdownTextStyle { FontWeight(.semibold); FontSize(.em(MarkdownTypography.Heading.h3.ratio)) }
-                    .markdownMargin(top: 8, bottom: 6)
-            }
-            .heading6 { configuration in
-                configuration.label
-                    .markdownTextStyle { FontWeight(.semibold); ForegroundColor(.secondary); FontSize(.em(MarkdownTypography.Heading.h6.ratio)) }
-                    .markdownMargin(top: 6, bottom: 4)
-            }
-            .paragraph { configuration in
-                configuration.label
-                    .fixedSize(horizontal: false, vertical: true)
-                    .relativeLineSpacing(.em(0.2))
-                    .markdownMargin(top: 0, bottom: 8)
-            }
     }
 }

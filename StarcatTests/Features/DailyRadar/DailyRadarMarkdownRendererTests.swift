@@ -13,6 +13,16 @@ import Testing
 
 /// 只扩展日报需要的展示语义，避免修复格式时把来源 HTML 的执行能力一起放开。
 struct DailyRadarMarkdownRendererTests {
+    @Test("日报沿用共享 Markdown 块排版，正文保留长文基准")
+    func documentUsesSharedLayout() {
+        let html = DailyRadarMarkdownDocument.render(
+            "## 标题\n\n中文 body", session: "test", dark: false, fontSize: 16, reduceMotion: true
+        )
+        #expect(html.contains("font-size:16.0px"))
+        #expect(html.contains("line-height:1.62"))
+        #expect(html.contains(MarkdownTypography.webBlockStyles(in: "main")))
+    }
+
     /// 同一文章头供原生展示，正文不再绘制第二个 H1 或摘要。
     @Test func structuredWeeklyArticleKeepsOneHeaderAndTrustedMetadata() throws {
         let metadata = """

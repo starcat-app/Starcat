@@ -16,6 +16,8 @@ struct RepoSkillFilePreview: View {
     let onClose: () -> Void
 
     @Environment(\.starcatReduceMotion) private var reduceMotion
+    @Environment(\.starcatInterfaceScale) private var scale
+    @Environment(AppSettings.self) private var settings: AppSettings?
     @State private var value: RepoFilePreview?
     @State private var error: String?
     @State private var markdown: RepoFileMarkdownDocument?
@@ -93,10 +95,18 @@ struct RepoSkillFilePreview: View {
                         onDocumentFailed: { documentID in
                             if documentID == self.markdown?.id { self.markdown = nil }
                         },
-                        allowsSameDocumentAnchors: true
+                        allowsSameDocumentAnchors: true,
+                        bodyBaseline: .compact
                     )
                 } else {
-                    RepoFileSourcePreview(text: text)
+                    let isMarkdown = RepoFileMarkdownRenderer.supports(fileName: file.name)
+                    RepoFileSourcePreview(
+                        text: text,
+                        editingFont: isMarkdown ? MarkdownTypography.nativeFont(
+                            scale: scale, adjustment: settings?.readmeFontSizeAdjustment ?? 0, design: .monospaced
+                        ) : nil,
+                        usesMarkdownLayout: isMarkdown
+                    )
                 }
             case .image(let data):
                 if let image = NSImage(data: data) {
