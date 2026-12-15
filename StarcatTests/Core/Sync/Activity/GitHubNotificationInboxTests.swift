@@ -916,11 +916,58 @@ struct GitHubNotificationTimelinePagingTests {
     }
 }
 
-@Suite("GitHubNotificationTimelineLibraryState")
-struct GitHubNotificationTimelineLibraryStateTests {
+@MainActor
+@Suite("GitHubNotificationTimelineSnapshot")
+struct GitHubNotificationTimelineSnapshotTests {
+
+    @Test("续页按事件 ID 去重并保留日期分组与全局行索引")
+    func appendsExistingAndNewDateGroups() async {
+        let today = activityRow(id: "today", repoId: 1, occurredAt: "2026-12-17T11:30:00.125Z")
+        let yesterday = activityRow(id: "yesterday", repoId: 2, occurredAt: "2026-12-16T11:00:00Z")
+        let thisWeek = activityRow(id: "this-week", repoId: 3, occurredAt: "2026-12-15T11:00:00Z")
+        let earlier = activityRow(id: "earlier", repoId: 4, occurredAt: "2026-12-11T11:00:00Z")
+        let older = activityRow(id: "older", repoId: 5, occurredAt: "2026-12-10T11:00:00Z")
+        let state = GitHubNotificationTimelinePresentation()
+
+        let first = await prepare([today, yesterday])
+        state.replace(with: first)
+        let second = await prepare([yesterday, thisWeek, earlier])
+        #expect(state.append(second).map(\.id) == ["this-week", "earlier"])
+        state.append(await prepare([older]))
+
+        #expect(state.sections.map(\.id) == [.today, .yesterday, .thisWeek, .earlier])
+        #expect(state.sections.map(\.firstRowIndex) == [0, 1, 2, 3])
+        #expect(state.sections.map { $0.rows.map(\.indexInSection) } == [[0], [0], [0], [0, 1]])
+        #expect(state.sections.flatMap(\.rows).map(\.id) == ["today", "yesterday", "this-week", "earlier", "older"])
+        #expect(state.sections.first?.rows.first?.display === first.first)
+        #expect(state.sections.first?.rows.first?.display.stamp == "11:30")
+        #expect(state.row(id: yesterday.id) == yesterday)
+        #expect(state.loadedCount == 5 && state.visibleCount == 5)
+    }
+
+    @Test("无命中的快速搜索可接纳后页并保留底层行数")
+    func matchesPreparedFieldsWhenPagesAppend() async {
+        let state = GitHubNotificationTimelinePresentation()
+        let first = activityRow(id: "first", repoId: 1)
+        let match = activityRow(id: "match", repoId: 2, snippet: "Needle in the history")
+        state.replace(with: await prepare([first]))
+        state.setQuery(" NEEDLE ")
+        #expect(state.sections.isEmpty && state.loadedCount == 1)
+
+        state.append(await prepare([match, first]))
+        #expect(state.loadedCount == 2 && state.visibleCount == 1)
+        #expect(state.sections.first?.rows.map(\.id) == [match.id])
+
+        state.replace(with: await prepare([match]))
+        #expect(state.query == "NEEDLE")
+        #expect(state.sections.first?.rows.map(\.id) == [match.id])
+        state.append(await prepare([first]))
+        state.setQuery("")
+        #expect(state.sections.first?.rows.map(\.id) == [match.id, first.id])
+    }
 
     @Test("入库只改匹配账本行的知识库徽章，不改 id 和顺序")
-    func patchesMatchingActivityLibraryStateWithoutReordering() {
+    func patchesMatchingActivityLibraryStateWithoutReordering() async {
         let selectedID = "star:starcat:42:2026-08-22T12:00:00Z"
         let otherID = "star:starcat:99:2026-08-22T11:00:00Z"
         let rows: [GitHubInboxTimelineRow] = [
@@ -928,43 +975,52 @@ struct GitHubNotificationTimelineLibraryStateTests {
             activityRow(id: otherID, repoId: 99, state: .outsideLibrary)
         ]
 
-        let patched = GitHubNotificationTimelineLibraryState.apply(
-            rows: rows,
-            repoId: 42,
-            state: .inLibrary
-        )
+        let state = GitHubNotificationTimelinePresentation()
+        state.replace(with: await prepare(rows))
+        state.updateLibraryState(repoID: 42, state: .inLibrary)
 
-        #expect(patched.map(\.id) == [selectedID, otherID])
-        #expect(libraryState(of: patched[0]) == .inLibrary)
-        #expect(patched[0].repositoryAvatarURL == "https://avatars.githubusercontent.com/u/42?v=4")
-        #expect(libraryState(of: patched[1]) == .outsideLibrary)
+        #expect(state.sections.flatMap(\.rows).map(\.id) == [selectedID, otherID])
+        #expect(state.libraryState(for: rows[0]) == .inLibrary)
+        #expect(state.row(id: selectedID)?.repositoryAvatarURL == "https://avatars.githubusercontent.com/u/42?v=4")
+        #expect(state.libraryState(for: rows[1]) == .outsideLibrary)
     }
 
     @Test("同一仓库的多条账本行一起改徽章；未命中时列表原样返回")
-    func patchesEveryMatchingRepoRowAndIgnoresUnknownRepo() {
+    func patchesEveryMatchingRepoRowAndIgnoresUnknownRepo() async {
         let first = activityRow(id: "star:starcat:7:2026-08-22T10:00:00Z", repoId: 7, state: .outsideLibrary)
         let second = activityRow(id: "unstar:starcat:7:2026-08-22T09:00:00Z", repoId: 7, state: .outsideLibrary)
         let other = activityRow(id: "star:starcat:8:2026-08-22T08:00:00Z", repoId: 8, state: .inLibrary)
         let rows = [first, second, other]
 
-        let patched = GitHubNotificationTimelineLibraryState.apply(
-            rows: rows,
-            repoId: 7,
-            state: .inLibrary
-        )
-        #expect(libraryState(of: patched[0]) == .inLibrary)
-        #expect(libraryState(of: patched[1]) == .inLibrary)
-        #expect(libraryState(of: patched[2]) == .inLibrary)
+        let state = GitHubNotificationTimelinePresentation()
+        state.replace(with: await prepare(rows))
+        state.updateLibraryState(repoID: 7, state: .inLibrary)
+        #expect(state.libraryState(for: first) == .inLibrary)
+        #expect(state.libraryState(for: second) == .inLibrary)
+        #expect(state.libraryState(for: other) == .inLibrary)
 
-        let unchanged = GitHubNotificationTimelineLibraryState.apply(
-            rows: rows,
-            repoId: 100,
-            state: .inLibrary
-        )
-        #expect(unchanged == rows)
+        state.updateLibraryState(repoID: 100, state: .outsideLibrary)
+        #expect(state.sections.flatMap(\.rows).map(\.id) == rows.map(\.id))
+        #expect(rows.map { state.libraryState(for: $0) } == [.inLibrary, .inLibrary, .inLibrary])
     }
 
-    private func activityRow(id: String, repoId: Int64, state: LibraryState) -> GitHubInboxTimelineRow {
+    private func prepare(_ rows: [GitHubInboxTimelineRow]) async -> [GitHubNotificationTimelineDisplay] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        calendar.firstWeekday = 2
+        let now = Date(timeIntervalSince1970: 1_797_508_800)
+        return await GitHubNotificationTimelineDisplay.prepare(
+            rows, locale: Locale(identifier: "en_US_POSIX"), userLogin: "tester", now: now, calendar: calendar
+        )
+    }
+
+    private func activityRow(
+        id: String,
+        repoId: Int64,
+        state: LibraryState = .outsideLibrary,
+        occurredAt: String = "2026-08-22T12:00:00Z",
+        snippet: String = "desc"
+    ) -> GitHubInboxTimelineRow {
         let record = UserRepoActivityRecord(
             id: id,
             kind: id.hasPrefix("unstar") ? .unstar : .star,
@@ -972,26 +1028,21 @@ struct GitHubNotificationTimelineLibraryStateTests {
             repoId: repoId,
             fullName: "octo/repo-\(repoId)",
             htmlUrl: "https://github.com/octo/repo-\(repoId)",
-            occurredAt: "2026-08-22T12:00:00Z",
-            createdAt: "2026-08-22T12:00:00Z",
+            occurredAt: occurredAt,
+            createdAt: occurredAt,
             userId: 1,
             userName: "tester"
         )
         return .activity(
             UserRepoActivityListItem(
                 record: record,
-                snippet: "desc",
+                snippet: snippet,
                 ownerLogin: "tester",
                 ownerAvatar: "https://avatars.githubusercontent.com/u/\(repoId)?v=4",
                 language: "Swift",
                 libraryState: state
             )
         )
-    }
-
-    private func libraryState(of row: GitHubInboxTimelineRow) -> LibraryState? {
-        guard case .activity(let item) = row else { return nil }
-        return item.libraryState
     }
 }
 

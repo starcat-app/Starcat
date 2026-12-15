@@ -31,6 +31,9 @@ enum PerformanceSpan: Sendable {
     case userSmartCollectionBaseline
     case activityInitialLoad
     case activityLoadMore
+    case activityTimelineReadPage
+    case activityTimelinePreparePage
+    case activityTimelinePublishPage
     case keywordSearchBaseline
     case semanticSearchBaseline
     case readmeLoad
@@ -172,6 +175,12 @@ final class PerformanceTracer: @unchecked Sendable {
             return "activity.initial_load"
         case .activityLoadMore:
             return "activity.load_more"
+        case .activityTimelineReadPage:
+            return "activity.timeline.read_page"
+        case .activityTimelinePreparePage:
+            return "activity.timeline.prepare_page"
+        case .activityTimelinePublishPage:
+            return "activity.timeline.publish_page"
         case .keywordSearchBaseline:
             return "manage.search.keyword"
         case .semanticSearchBaseline:
