@@ -141,6 +141,17 @@ struct RAGConversationHistoryWindowTests {
         #expect(visible.map(\.id) == Array(messages.suffix(4)).map(\.id))
     }
 
+    @Test("展示全部用户轮次时保留旧历史的前置助手消息")
+    func leadingAssistantRemainsVisibleWithEveryTurn() {
+        let messages = [makeMessage(turn: 100, role: .assistant)] + makeTurns(2)
+        var window = RAGConversationHistoryWindow()
+        window.reset(conversationID: conversationID, messages: messages)
+
+        let presentation = window.visiblePresentation(conversationID: conversationID, messages: messages)
+        #expect(presentation.messages.map(\.id) == messages.map(\.id))
+        #expect(!presentation.hasEarlierMessages)
+    }
+
     private func makeTurns(_ count: Int) -> [RAGStoredMessage] {
         (0..<count).flatMap(makeTurn)
     }

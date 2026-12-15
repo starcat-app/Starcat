@@ -196,9 +196,9 @@ enum StarHistoryChartLayoutPolicy {
         points: [StarHistoryPoint],
         now: Date = Date()
     ) -> ClosedRange<Date> {
-        let sorted = points.sorted { $0.date < $1.date }
-        let end = max(now, sorted.last?.date ?? now)
-        let firstPoint = sorted.first?.date
+        let dates = points.lazy.map(\.date)
+        let end = max(now, dates.max() ?? now)
+        let firstPoint = dates.min()
 
         let start: Date
         switch range {
@@ -226,7 +226,7 @@ enum StarHistoryChartLayoutPolicy {
         range: StarHistoryRange,
         points: [StarHistoryPoint]
     ) -> ClosedRange<Double> {
-        let values = points.map { Double($0.count) }
+        let values = points.lazy.map { Double($0.count) }
         guard let minimum = values.min(), let maximum = values.max() else {
             return 0...1
         }

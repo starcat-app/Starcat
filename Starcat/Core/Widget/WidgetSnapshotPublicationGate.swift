@@ -18,19 +18,30 @@ struct WidgetSnapshotPublicationTicket: Equatable, Sendable {
 @MainActor
 final class WidgetSnapshotPublicationGate {
     private var revision: UInt64 = 0
+    private(set) var isChangingAccount = false
 
     /// 开始一次 ready 发布；匿名数据库不能产生 ready ticket。
     ///
     /// 即使 userID 为 nil 也先推进 revision，使此前正在运行的 ticket 失效。
     func beginReady(userID: Int64?) -> WidgetSnapshotPublicationTicket? {
         advanceRevision()
-        guard let userID else { return nil }
+        guard !isChangingAccount, let userID else { return nil }
         return WidgetSnapshotPublicationTicket(revision: revision, userID: userID)
     }
 
     /// preparing / signedOut / unavailable 都立即使所有在途 ready 发布失效。
     func invalidate() {
         advanceRevision()
+    }
+
+    /// preparing 期间的通知既不能复用旧 ticket，也不能新建仍指向旧库的 ready ticket。
+    func beginAccountChange() {
+        isChangingAccount = true
+        invalidate()
+    }
+
+    func finishAccountChange() {
+        isChangingAccount = false
     }
 
     /// 只有最后开始、且数据库仍属于同一用户的任务可以写共享容器。

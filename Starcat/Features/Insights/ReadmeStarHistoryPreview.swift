@@ -80,17 +80,26 @@ final class ReadmeStarHistoryViewModel {
 
     /// 一次卡片生成的输入指纹。
     ///
-    /// 只有真正影响 HTML 的输入才进指纹。`Repo` 与 `StarHistorySnapshot` 都是
-    /// Equatable，整值比较既覆盖了当前用到的字段，也不会在将来新增字段时漏项
-    /// （手写字段清单一旦漏项，卡片就会停在旧内容上）。`nowDay` 取天粒度：
-    /// 指标里的"年龄/窗口天数"本来就只精确到天，同一天内结果必然相同。
+    /// 用生成前的原始数据去重；缓存、304 与刷新状态属于请求结果，不影响同一张曲线。
+    /// `nowDay` 保留年龄和窗口天数跨天时的更新。
     struct RenderFingerprint: Equatable {
         let snapshot: StarHistorySnapshot
         let repo: Repo
-        let model: StarHistoryChartRenderModel
         let avatarDataURI: String?
         let localeIdentifier: String
         let nowDay: Int
+
+        init(snapshot: StarHistorySnapshot, repo: Repo, avatarDataURI: String?, localeIdentifier: String, nowDay: Int) {
+            self.snapshot = StarHistorySnapshot(
+                range: snapshot.range, points: snapshot.points, remoteState: .cached,
+                coverageStart: snapshot.coverageStart, updatedAt: snapshot.updatedAt,
+                statistics: snapshot.statistics, coverage: snapshot.coverage
+            )
+            self.repo = repo
+            self.avatarDataURI = avatarDataURI
+            self.localeIdentifier = localeIdentifier
+            self.nowDay = nowDay
+        }
     }
 
     private let repository: any RepoStarHistoryRepositoryProtocol
@@ -192,6 +201,8 @@ final class ReadmeStarHistoryViewModel {
         // 同仓元数据更新若已有正式卡片则保留旧卡，不退回 loading，避免滚动位置跳动。
         showLoadingIfNeeded(identity: identity)
 
+        // 曲线 SQLite 缓存与本地头像可并行读取，首张卡片只等待较慢的一侧。
+        async let cachedHistory = repository.cached(repo: repo, range: .all)
         // WebKit 不读取 Kingfisher 缓存。先复用列表/详情常用尺寸，再生成带本地图片的首帧 HTML。
         if avatarDataURI == nil {
             let keys = SnapshotAvatarImage.cacheKeys(owner: repo.owner, ownerAvatar: repo.ownerAvatar, displayDiameter: 64)
@@ -201,7 +212,7 @@ final class ReadmeStarHistoryViewModel {
         }
 
         // 先读持久缓存。即使后续网络较慢或失败，用户到达 README 末尾时也能立即看到旧曲线。
-        if let cached = try? await repository.cached(repo: repo, range: .all),
+        if let cached = try? await cachedHistory,
            owns(requestedGeneration, identity: identity) {
             await applyIfVisible(cached, repo: repo, visibility: visibility, identity: identity,
                                  locale: locale, requestedGeneration: requestedGeneration)
@@ -291,17 +302,10 @@ final class ReadmeStarHistoryViewModel {
 
         latestSnapshot = snapshot
         isShowingLoading = false
-        let createdAt = repo.createdAt.flatMap(ISO8601DateFormatter.githubDate(from:))
-        let model = StarHistoryChartRenderModel(
-            points: snapshot.points,
-            range: .all,
-            repositoryCreatedAt: createdAt
-        )
         let now = Date()
         let fingerprint = RenderFingerprint(
             snapshot: snapshot,
             repo: repo,
-            model: model,
             avatarDataURI: avatarDataURI,
             localeIdentifier: locale.identifier,
             nowDay: Int((now.timeIntervalSince1970 / 86_400).rounded(.down))
@@ -319,7 +323,13 @@ final class ReadmeStarHistoryViewModel {
         let context = ReadmeStarHistoryHTMLRenderer.ReadmeStarHistoryRenderContext.prepare(language: repo.language)
         let avatar = avatarDataURI
         let html = await Task.detached(priority: .utility) {
-            ReadmeStarHistoryHTMLRenderer.render(
+            let model = StarHistoryChartRenderModel(
+                points: snapshot.points,
+                range: .all,
+                repositoryCreatedAt: repo.createdAt.flatMap(ISO8601DateFormatter.githubDate(from:)),
+                now: now
+            )
+            return ReadmeStarHistoryHTMLRenderer.render(
                 snapshot: snapshot,
                 model: model,
                 repo: repo,

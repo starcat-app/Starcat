@@ -15,6 +15,27 @@ import WebKit
 @MainActor
 @Suite("README document ready WebKit", .serialized)
 struct ReadmeDocumentReadyWebKitTests {
+    @Test("后台准备快速 A→B→A 时只提交当前正文，期间字号修改走 CSS")
+    func asyncPreparationUsesLatestDocumentAndFont() async throws {
+        let fixture = DocumentFixture()
+        defer { fixture.close() }
+        let first = ReadmeKey(documentID: "A", baseURL: nil, isDark: false, interfaceScale: .standard)
+        let second = ReadmeKey(documentID: "B", baseURL: nil, isDark: false, interfaceScale: .standard)
+        fixture.coordinator.displayDocument(fragment: "<p>A</p>", key: first, bodyFontSize: 16)
+        try await fixture.wait { fixture.readyDocuments == ["A"] }
+        fixture.coordinator.displayDocument(fragment: "<p>B</p>", key: second, bodyFontSize: 16)
+        fixture.coordinator.displayDocument(fragment: "<p>A</p>", key: first, bodyFontSize: 16)
+        fixture.coordinator.displayDocument(fragment: "<p>A</p>", key: first, bodyFontSize: 19)
+        try await fixture.wait { fixture.readyDocuments.count == 2 }
+
+        #expect(fixture.readyDocuments == ["A", "A"])
+        #expect(fixture.failedDocuments.isEmpty)
+        let body = try await fixture.webView.evaluateJavaScript("document.querySelector('article').textContent") as? String
+        let size = try await fixture.webView.evaluateJavaScript("getComputedStyle(document.querySelector('article p')).fontSize") as? String
+        #expect(body == "A")
+        #expect(size == "19px")
+    }
+
     @Test("本机 Skill 正文就绪但不启动图片附件请求")
     func localTextOnlyDoesNotLoadImages() async throws {
         let fixture = DocumentFixture()

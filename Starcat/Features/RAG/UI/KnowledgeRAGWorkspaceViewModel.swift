@@ -203,6 +203,15 @@ struct RAGConversationPresentationCache {
 
     var count: Int { snapshotsByID.count }
 
+    var prefetchBudget: (messages: Int, bytes: Int)? {
+        guard count < capacity, messageCount < maxMessageCount, estimatedTextBytes < maxEstimatedTextBytes else {
+            return nil
+        }
+        return (maxMessageCount - messageCount, maxEstimatedTextBytes - estimatedTextBytes)
+    }
+
+    func contains(_ conversationID: UUID) -> Bool { snapshotsByID[conversationID] != nil }
+
     mutating func value(for conversationID: UUID) -> RAGConversationPresentationSnapshot? {
         guard let snapshot = snapshotsByID[conversationID] else { return nil }
         touch(conversationID)
@@ -1460,9 +1469,11 @@ final class KnowledgeRAGWorkspaceViewModel {
             try? await Task.sleep(for: .milliseconds(250))
             for id in ids {
                 guard !Task.isCancelled else { return }
-                guard answerGenerations[id] == nil else { continue }
-                if let detail = try? await conversationStore.loadConversation(id: id),
-                   answerGenerations[id] == nil {
+                guard answerGenerations[id] == nil, !conversationPresentationCache.contains(id) else { continue }
+                guard let budget = conversationPresentationCache.prefetchBudget else { return }
+                if let detail = try? await conversationStore.loadConversationForPrefetch(
+                    id: id, messageLimit: budget.messages, byteLimit: budget.bytes
+                ), !Task.isCancelled, answerGenerations[id] == nil {
                     let snapshot = await Self.makePresentationSnapshot(from: detail, priority: .utility)
                     guard !Task.isCancelled else { return }
                     if answerGenerations[id] == nil,

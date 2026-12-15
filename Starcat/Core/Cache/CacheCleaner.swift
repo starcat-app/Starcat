@@ -125,7 +125,8 @@ final class CacheCleaner {
 
     /// 清 Kingfisher 图片缓存与各账户 README 附件缓存。
     func clearImageCache() async {
-        // 先取消附件在途任务，防止“清理完成”后旧下载立刻写回。
+        // 先使在途任务失效，防止旧附件与图谱头像在清理完毕后写回。
+        await FollowGraphAvatarCache.shared.cancelPendingDownloads()
         try? await attachmentImages.clear()
         // memory clear 是同步的
         imageCache.clearMemoryCache()

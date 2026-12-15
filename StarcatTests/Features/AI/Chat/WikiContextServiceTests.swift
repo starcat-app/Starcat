@@ -110,8 +110,8 @@ struct WikiContextServiceTests {
         #expect(links.first?.source == .deepWiki)
     }
 
-    @Test("cache-first fresh 不发网络，stale 与 miss 进入后台队列")
-    func testCacheFirstFreshnessRouting() async throws {
+    @Test("cache-first fresh 不发网络，stale 与 miss 进入后台队列", arguments: [false, true])
+    func testCacheFirstFreshnessRouting(useAsyncDisplayRead: Bool) async throws {
         let (cache, root) = makeIsolatedCache()
         defer { cleanup(root) }
         let items = [makeItem(source: .deepWiki, status: .indexed, url: "https://deepwiki.com/a/b")]
@@ -132,9 +132,16 @@ struct WikiContextServiceTests {
         let fetcher = StubWikiFetcher(items: items, delay: 0.01)
         let svc = WikiContextService(cache: cache, fetcher: fetcher)
 
-        #expect(svc.cacheFirstLinks(owner: "fresh", repo: "repo", isPrivate: false).count == 1)
-        #expect(svc.cacheFirstLinks(owner: "stale", repo: "repo", isPrivate: false).count == 1)
-        #expect(svc.cacheFirstLinks(owner: "miss", repo: "repo", isPrivate: false).isEmpty)
+        if useAsyncDisplayRead {
+            #expect(await svc.loadCacheFirstLinks(owner: "fresh", repo: "repo", isPrivate: false).count == 1)
+            #expect(await svc.loadCacheFirstLinks(owner: "stale", repo: "repo", isPrivate: false).count == 1)
+            #expect(await svc.loadCacheFirstLinks(owner: "miss", repo: "repo", isPrivate: false).isEmpty)
+            #expect(await svc.loadCacheFirstLinks(owner: "fresh", repo: "repo", isPrivate: true).isEmpty)
+        } else {
+            #expect(svc.cacheFirstLinks(owner: "fresh", repo: "repo", isPrivate: false).count == 1)
+            #expect(svc.cacheFirstLinks(owner: "stale", repo: "repo", isPrivate: false).count == 1)
+            #expect(svc.cacheFirstLinks(owner: "miss", repo: "repo", isPrivate: false).isEmpty)
+        }
         try await pollUntil(timeoutMs: 2000) { fetcher.callCount == 2 }
         #expect(fetcher.callCount == 2)
     }

@@ -32,9 +32,20 @@ protocol AISummaryRepositoryProtocol: Sendable {
     /// 返回 dict：repoId → 该 repo 最近一次生成的 `AISummaryRecord`。无摘要的 repo 不在 dict 中。
     func fetchLatestPerRepo() async throws -> [Int64: AISummaryRecord]
 
+    /// 索引批次只读取候选仓库的最新摘要。
+    func fetchLatestPerRepo(repoIDs: [Int64]) async throws -> [Int64: AISummaryRecord]
+
     /// 返回至少存在一条 AI 摘要的 repo ID 集合。
     /// 列表状态只需要存在性，不能为了一个图标把所有 `summary_json` 正文读入内存。
     func fetchRepoIDsWithSummary() async throws -> Set<Int64>
+}
+
+extension AISummaryRepositoryProtocol {
+    func fetchLatestPerRepo(repoIDs: [Int64]) async throws -> [Int64: AISummaryRecord] {
+        guard !repoIDs.isEmpty else { return [:] }
+        let wanted = Set(repoIDs)
+        return try await fetchLatestPerRepo().filter { wanted.contains($0.key) }
+    }
 }
 
 struct GRDBAISummaryRepository: AISummaryRepositoryProtocol {
@@ -90,6 +101,35 @@ struct GRDBAISummaryRepository: AISummaryRepositoryProtocol {
             result.reserveCapacity(records.count)
             for record in records where result[record.repoId] == nil {
                 result[record.repoId] = record
+            }
+            return result
+        }
+    }
+
+    /// 每个请求 ID 走已有 repo_id 索引，SQLite 只把该仓最新的一条正文交给 Swift。
+    /// 分块低于 SQLite 变量上限，所有分块共用同一读快照。
+    func fetchLatestPerRepo(repoIDs: [Int64]) async throws -> [Int64: AISummaryRecord] {
+        let wanted = Array(Set(repoIDs))
+        guard !wanted.isEmpty else { return [:] }
+        return try await database.writer.read { db in
+            var result: [Int64: AISummaryRecord] = [:]
+            let queryBatchSize = 500
+            for start in stride(from: 0, to: wanted.count, by: queryBatchSize) {
+                let batch = wanted[start..<min(start + queryBatchSize, wanted.count)]
+                let values = Array(repeating: "(?)", count: batch.count).joined(separator: ",")
+                let arguments = StatementArguments(batch)
+                let records = try AISummaryRecord.fetchAll(db, sql: """
+                    WITH requested(repo_id) AS (VALUES \(values))
+                    SELECT summary.*
+                    FROM requested
+                    JOIN ai_summaries summary ON summary.rowid = (
+                        SELECT latest.rowid FROM ai_summaries latest
+                        WHERE latest.repo_id = requested.repo_id
+                        ORDER BY latest.generated_at DESC
+                        LIMIT 1
+                    )
+                    """, arguments: arguments)
+                for record in records { result[record.repoId] = record }
             }
             return result
         }

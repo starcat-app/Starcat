@@ -10,7 +10,7 @@ import MarkdownUI
 import SwiftUI
 
 /// 来源已有的资源权限必须随阅读器迁移一起保留；本机 Skill 只展示文本，不加载附件。
-enum ReadmeResourcePolicy: Equatable {
+enum ReadmeResourcePolicy: Equatable, Sendable {
     case repository
     case localTextOnly
 

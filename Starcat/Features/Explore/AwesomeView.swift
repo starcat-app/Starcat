@@ -12,7 +12,6 @@ import AppKit
 import SwiftUI
 
 struct AwesomeView: View {
-    @Namespace private var selectionSpace
     @State private var skillPageBudget = RepoSkillPageBudget()
     @State private var isLoadingVisiblePage = false
     let store: AwesomeStore
@@ -220,25 +219,40 @@ struct AwesomeView: View {
         let multiStore = dependencies.exploreMultiSelectionStore
         let groups = listModel.groups
         let presentation = "awesome:\(listModel.identity?.presentation.hashValue ?? 0)"
-        return List {
-            ForEach(groups) { group in
-                Section(group.title) {
-                    ForEach(group.items) { item in
-                        Group {
-                            switch item {
-                            case .repository(let repo): repositoryRow(repo)
-                            case .resource(let resource): resourceRow(resource)
-                            }
-                        }
-                        .repoCardListRow(id: item.id, index: listModel.rowIndices[item.id] ?? -1)
-                    }
-                }
+        let rows = groups.flatMap { group in
+            [AwesomeTableRow.section(group.title)] + group.items.map(AwesomeTableRow.item)
+        }
+        return RepoCardTable(
+            rows: rows, id: \.id, query: presentation,
+            selectedID: multiStore.isActive ? nil : store.selectedRepositoryID.map { "repo:\($0)" },
+            pageIndex: { row, _ in listModel.rowIndices[row.id] ?? -1 },
+            isGroupRow: { $0.isSection },
+            canActivate: { row in
+                if case .item(.resource) = row { return !multiStore.isActive }
+                return !row.isSection
+            },
+            selectionAccent: { row in
+                guard case .item(.repository(let repo)) = row else { return nil }
+                return RepoRowSelectionStyle.accent(for: repo.discoveryDTO.language)
+            }
+        ) { row in
+            switch row {
+            case .section: break
+            case .item(.resource(let resource)): NSWorkspace.shared.open(resource.url)
+            case .item(.repository(let repo)):
+                AwesomeListSelectionPolicy.select(repo, awesomeStore: store, multiSelectionStore: multiStore)
+            }
+        } content: { row, _ in
+            switch row {
+            case .section(let title):
+                Text(verbatim: title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            case .item(.resource(let resource)): resourceRow(resource)
+            case .item(.repository(let repo)): repositoryRow(repo)
             }
         }
-        .listStyle(.inset)
-        .repoCardListViewport(query: presentation, ids: listModel.rows.map(\.id))
-        .alternatingRowBackgrounds()
-        .scrollContentBackground(.hidden)
         .linuxDoSourceBadges(for: groups.flatMap(\.items).compactMap { item in
             if case .repository(let repo) = item { return repo.id }
             return nil
@@ -270,72 +284,45 @@ struct AwesomeView: View {
     }
 
     private func resourceRow(_ resource: AwesomeResourceItem) -> some View {
-        let multiStore = dependencies.exploreMultiSelectionStore
-        return Button {
-            // 资源条目不是 GitHub 仓库，不能进入仓库多选状态或详情页；单击直接打开原始证据 URL。
-            guard !multiStore.isActive else { return }
-            NSWorkspace.shared.open(resource.url)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: resource.targetType == .repositoryResource ? "doc.text" : "link")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 38, height: 38)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(resource.title)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let description = resource.description, !description.isEmpty {
-                        Text(description)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    Text(resource.url.host ?? resource.url.absoluteString)
-                        .font(.caption.monospaced())
+        HStack(spacing: 12) {
+            Image(systemName: resource.targetType == .repositoryResource ? "doc.text" : "link")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 38, height: 38)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(resource.title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if let description = resource.description, !description.isEmpty {
+                    Text(description)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
-                Spacer(minLength: 8)
-                Image(systemName: "arrow.up.right.square")
+                Text(resource.url.host ?? resource.url.absoluteString)
+                    .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .padding(.vertical, 5)
+            Spacer(minLength: 8)
+            Image(systemName: "arrow.up.right.square")
+                .foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .disabled(multiStore.isActive)
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
+        .padding(.vertical, 5)
     }
 
     private func repositoryRow(_ repo: AwesomeRepositoryItem) -> some View {
         let multiStore = dependencies.exploreMultiSelectionStore
-        return Button {
-            AwesomeListSelectionPolicy.select(
-                repo,
-                awesomeStore: store,
-                multiSelectionStore: multiStore
-            )
-        } label: {
-            UnifiedRepoRow(
-                card: repo.discoveryDTO.asCardData(
-                    registry: dependencies.starredRegistry,
-                    footerMetadata: footerMetadata(for: repo),
-                    openSSFScore: dependencies.openSSFScoreStore.badge(for: repo.id)
-                ),
-                isSelected: multiStore.isActive
-                    ? multiStore.contains(ghRepoId: repo.id)
-                    : (store.selectedRepositoryID == repo.id),
-                selectionNamespace: multiStore.isActive ? nil : selectionSpace
-            )
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
+        return UnifiedRepoRow(
+            card: repo.discoveryDTO.asCardData(
+                registry: dependencies.starredRegistry,
+                footerMetadata: footerMetadata(for: repo),
+                openSSFScore: dependencies.openSSFScoreStore.badge(for: repo.id)
+            ),
+            isSelected: multiStore.isActive ? multiStore.contains(ghRepoId: repo.id) : store.selectedRepositoryID == repo.id
+        )
     }
 
     private func footerMetadata(for repo: AwesomeRepositoryItem) -> RepoCardInlineMetadata? {
@@ -661,6 +648,24 @@ enum AwesomeSortOption: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .updated: return .business(.recentUpdate)
         case .name: return .business(.sortAZ)
         }
+    }
+}
+
+/// 章节和资源各自持有展示身份。只有实际条目计入分页与卡片入场顺序。
+private enum AwesomeTableRow {
+    case section(String)
+    case item(AwesomeDisplayItem)
+
+    var id: String {
+        switch self {
+        case .section(let title): return "section:\(title)"
+        case .item(let item): return item.id
+        }
+    }
+
+    var isSection: Bool {
+        if case .section = self { return true }
+        return false
     }
 }
 

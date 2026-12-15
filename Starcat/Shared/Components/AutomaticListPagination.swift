@@ -167,7 +167,7 @@ final class RepoCardPaginationGate {
     }
 }
 
-private struct RepoCardPaginationContext: Sendable {
+struct RepoCardPaginationContext: Sendable {
     let page: RepoCardPaginationPage
     let isLoading: Bool
     let gate: RepoCardPaginationGate
@@ -180,13 +180,26 @@ private struct RepoCardPaginationContext: Sendable {
             await action()
         }
     }
+
+    /// 原生视口在布局后调用。同一页已消费时，不为每个滚动帧创建 Task。
+    @MainActor
+    func requestFromViewport(appearingIndex: Int, offset: CGFloat, documentHeight: CGFloat, viewportHeight: CGFloat) {
+        guard !isLoading, ListPaginationPolicy.canPrefetchFromViewport(
+            offsetFromTop: offset, documentHeight: documentHeight, viewportHeight: viewportHeight,
+            visibleItemCount: page.visibleItemCount
+        ), gate.claim(page, appearingIndex: appearingIndex) else { return }
+        Task {
+            guard gate.page == page else { return }
+            await action()
+        }
+    }
 }
 
 private struct RepoCardPaginationContextKey: EnvironmentKey {
     static let defaultValue: RepoCardPaginationContext? = nil
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     var repoCardPaginationContext: RepoCardPaginationContext? {
         get { self[RepoCardPaginationContextKey.self] }
         set { self[RepoCardPaginationContextKey.self] = newValue }
@@ -200,6 +213,7 @@ private struct RepoCardPaginationContainer: ViewModifier {
     let appendStatus: RepoCardAppendStatus
     let action: @MainActor () async -> Void
     @Environment(\.starcatReduceMotion) private var reduceMotion
+    @Environment(\.repoCardScrollScope) private var scope
     @State private var gate = RepoCardPaginationGate()
 
     private struct Inputs: Equatable {
@@ -209,6 +223,11 @@ private struct RepoCardPaginationContainer: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        // 相同分类与页码在切库后仍是新的请求，旧窗口排队的预取不能落入新账号。
+        let page = RepoCardPaginationPage(
+            identity: "\(scope):\(page.identity)", visibleItemCount: page.visibleItemCount,
+            loadedItemCount: page.loadedItemCount, hasMore: page.hasMore, position: page.position, sourceRevision: page.sourceRevision
+        )
         let allowsAutomaticRequest = !isLoading && appendStatus != .failed
         let context = RepoCardPaginationContext(page: page, isLoading: !allowsAutomaticRequest, gate: gate, action: action)
         content

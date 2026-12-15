@@ -26,6 +26,7 @@
 
 import SwiftUI
 import AppKit
+import QuartzCore
 
 // MARK: - Timing
 
@@ -74,28 +75,39 @@ private enum LaunchSplashPreferences {
 /// 如果被取消的网络请求没有立刻收尾，仍可能把启动页拖住。这个 actor 只负责保证
 /// restore 完成和 timeout 两条非结构化路径里只有第一条能恢复 continuation。
 private actor LaunchSplashRestoreGate {
-    private var hasResumed = false
+    private var result: Bool?
+    private var waiter: CheckedContinuation<Bool, Never>?
 
-    func resumeOnce(_ continuation: CheckedContinuation<Bool, Never>, result: Bool) {
-        guard !hasResumed else { return }
-        hasResumed = true
-        continuation.resume(returning: result)
+    func wait() async -> Bool {
+        if let result { return result }
+        return await withCheckedContinuation { waiter = $0 }
+    }
+
+    @discardableResult
+    func finish(_ result: Bool) -> Bool {
+        guard self.result == nil else { return false }
+        self.result = result
+        waiter?.resume(returning: result)
+        waiter = nil
+        return true
     }
 }
 
 // MARK: - Container
 
-/// 冷启动 splash 容器：子内容立即可见（被 overlay 遮住），就绪后淡出 splash。
+/// 冷启动 splash 先显示；开库后以同一个 SwiftUI 容器挂载主内容并恢复登录。
 struct LaunchSplashContainer<Content: View>: View {
 
     @ViewBuilder private let content: () -> Content
+    private let dependencies: AppDependencies?
+    private let startupFailed: Bool
 
-    @Environment(AuthSession.self) private var authSession
-    @Environment(SyncManager.self) private var syncManager
     @Environment(\.starcatReduceMotion) private var reduceMotion
 
     /// 测试 host 直接跳过；正常冷启动从 true 开始，`.task` 结束后置 false。
     @State private var isSplashVisible = !TestEnvironment.isRunning
+    @State private var didRefreshSplash = false
+    @State private var splashMountedAt: ContinuousClock.Instant?
     /// splash 时序是否已跑完（与 overlay 是否可见解耦，供 onboarding 单独监听）。
     @State private var splashSequenceFinished = TestEnvironment.isRunning
     /// splash 淡出后、首次安装时展示分步引导 overlay。
@@ -107,16 +119,22 @@ struct LaunchSplashContainer<Content: View>: View {
     /// splash 本身不透明，无需在底下再做 blur/scale，否则淡出时会露出错层顶栏。
     @State private var mainContentRevealProgress: Double = 1
 
-    init(@ViewBuilder content: @escaping () -> Content) {
+    init(dependencies: AppDependencies?, startupFailed: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.dependencies = dependencies
+        self.startupFailed = startupFailed
         self.content = content
     }
 
     var body: some View {
         ZStack {
-            obscuredMainContent
+            // 三栏首次布局会抢占品牌遮罩的绘制周期。退场仍按原时序执行，
+            // 即使窗口不可见、没有收到刷新回调，也能正常进入主界面。
+            if didRefreshSplash || !isSplashVisible {
+                obscuredMainContent
+            }
 
             if isSplashVisible {
-                LaunchSplashView()
+                LaunchSplashView { didRefreshSplash = true }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea(.container, edges: .all)
                     .transition(
@@ -172,7 +190,12 @@ struct LaunchSplashContainer<Content: View>: View {
             reduceMotion ? nil : .easeOut(duration: LaunchSplashTiming.dismissAnimationSeconds),
             value: isSplashVisible
         )
-        .task {
+        .onAppear {
+            guard splashMountedAt == nil else { return }
+            splashMountedAt = .now
+            PerformanceTracer.shared.mark(.startupWindowMounted)
+        }
+        .task(id: dependencies != nil || startupFailed) {
             await runSplashSequenceIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: FirstRunOnboardingPreferences.debugReplayNotification)) { _ in
@@ -233,35 +256,48 @@ struct LaunchSplashContainer<Content: View>: View {
             splashSequenceFinished = true
             return
         }
+        guard let dependencies else {
+            if startupFailed { isSplashVisible = false }
+            return
+        }
 
         let isFirstLaunch = LaunchSplashPreferences.isFirstColdStart
         let minimumDisplay: Duration = {
             if reduceMotion { return LaunchSplashTiming.reduceMotionMinimum }
             return isFirstLaunch ? LaunchSplashTiming.firstLaunchMinimum : LaunchSplashTiming.standardMinimum
         }()
+        // 启动页挂载即开始计时，使磁盘准备与现有入场动画重叠。
+        let minimumDeadline = (splashMountedAt ?? .now).advanced(by: minimumDisplay)
         let shouldPromptImport = importController.shouldPromptOnLaunch()
 
         // 导入确认必须发生在 restore 之前，否则空 Direct 会先用空凭据走一遍登录恢复。
         if !shouldPromptImport {
             let restoreTask = Task { @MainActor in
-                await restoreSessionWithinSplashBudget()
+                await restoreSessionWithinSplashBudget(dependencies.authSession)
             }
-            try? await Task.sleep(for: minimumDisplay)
-            let didFinishRestore = await restoreTask.value
+            try? await ContinuousClock().sleep(until: minimumDeadline)
+            let didFinishRestore = await withTaskCancellationHandler {
+                await restoreTask.value
+            } onCancel: {
+                restoreTask.cancel()
+            }
+            guard !Task.isCancelled else { return }
 
             if !didFinishRestore {
                 AppLog.auth.warning("restore: splash budget exceeded; continuing startup without blocking UI")
             }
 
             if isFirstLaunch {
-                await waitForWarmContentIfNeeded()
+                await waitForWarmContentIfNeeded(authSession: dependencies.authSession, syncManager: dependencies.syncManager)
             }
         } else {
-            try? await Task.sleep(for: minimumDisplay)
+            try? await ContinuousClock().sleep(until: minimumDeadline)
         }
 
+        guard !Task.isCancelled else { return }
         LaunchSplashPreferences.markColdStartCompleted()
         isSplashVisible = false
+        PerformanceTracer.shared.mark(.startupSplashCompleted)
         splashSequenceFinished = true
         // 常规冷启动：主界面在 splash 下已是清晰最终布局，淡出 overlay 即可。
         // 首次引导会在 `presentFirstRunOnboardingIfNeeded` 里主动 obscureMainContent。
@@ -301,37 +337,34 @@ struct LaunchSplashContainer<Content: View>: View {
             curve: .easeInOut(duration: LaunchSplashTiming.mainContentRevealSeconds)
         )
         // 返回值「是否在预算内完成」只影响启动分支；这里无论快慢都继续首启引导。
-        _ = await restoreSessionWithinSplashBudget()
+        if let dependencies {
+            _ = await restoreSessionWithinSplashBudget(dependencies.authSession)
+        }
         await presentFirstRunOnboardingIfNeeded()
     }
 
-    /// 只给启动页等待登录恢复一个短预算。
-    ///
-    /// `AuthSession.restoreSessionIfAvailable()` 会访问 GitHub `/user` 校验 token，
-    /// 网络层超时较长；如果这里直接 await，离线或 GitHub 慢响应时用户会长时间停在
-    /// splash。启动页的职责是避免首屏闪烁，不应该承担完整网络恢复的等待成本。
-    private func restoreSessionWithinSplashBudget() async -> Bool {
+    /// 已验证归属的缓存账号可在本地用户库就绪后退出启动等待，GitHub 校验继续运行。
+    /// 首次或旧格式凭据仍等认证，整个启动页等待继续受相同预算约束。
+    private func restoreSessionWithinSplashBudget(_ authSession: AuthSession) async -> Bool {
         let gate = LaunchSplashRestoreGate()
         let restoreTask = Task { @MainActor in
-            await authSession.restoreSessionIfAvailable()
-            return true
+            await authSession.restoreSessionIfAvailable {
+                _ = await gate.finish(true)
+            }
+            _ = await gate.finish(true)
         }
+        let timeout = Task {
+            try? await Task.sleep(for: LaunchSplashTiming.authRestoreWaitCap)
+            guard !Task.isCancelled else { return }
+            if await gate.finish(false) { restoreTask.cancel() }
+        }
+        defer { timeout.cancel() }
 
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                Task {
-                    _ = await restoreTask.value
-                    await gate.resumeOnce(continuation, result: true)
-                }
-
-                Task {
-                    try? await Task.sleep(for: LaunchSplashTiming.authRestoreWaitCap)
-                    restoreTask.cancel()
-                    await gate.resumeOnce(continuation, result: false)
-                }
-            }
+            await gate.wait()
         } onCancel: {
             restoreTask.cancel()
+            Task { await gate.finish(false) }
         }
     }
 
@@ -375,10 +408,10 @@ struct LaunchSplashContainer<Content: View>: View {
     ///
     /// HomeView 在 splash overlay 下方已挂载：auth restore 完成后会触发 sync /
     /// Trending reload，这里轮询 `firstPageWrittenAt` 或 sync 终态，超时则强制淡出。
-    private func waitForWarmContentIfNeeded() async {
+    private func waitForWarmContentIfNeeded(authSession: AuthSession, syncManager: SyncManager) async {
         if authSession.state.isAuthenticated {
             let deadline = ContinuousClock.now + LaunchSplashTiming.firstLaunchDataWaitCap
-            while ContinuousClock.now < deadline {
+            while !Task.isCancelled, ContinuousClock.now < deadline {
                 if syncManager.firstPageWrittenAt != nil { return }
                 switch syncManager.state {
                 case .completed, .failed:
@@ -400,13 +433,29 @@ struct LaunchSplashContainer<Content: View>: View {
 
 /// 启动过渡视觉层（纯展示，时序由 `LaunchSplashContainer` 控制）。
 struct LaunchSplashView: View {
+    private let onInitialRefresh: @MainActor () -> Void
+
+    init(onInitialRefresh: @escaping @MainActor () -> Void = {}) {
+        self.onInitialRefresh = onInitialRefresh
+    }
+
 
     @Environment(\.starcatReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
-    /// 分阶段揭示：hidden → icon → text → complete
-    @State private var revealPhase = RevealPhase.hidden
+    /// 首帧先露出图标，后续显示周期再启动装饰与文字入场。
+    @State private var revealPhase = RevealPhase.initial
     @State private var glowDrift = false
+
+    /// 直接读取当前渠道的包内图标，避免首帧同步查询 IconServices。
+    @MainActor private static let bundledIcon: NSImage = {
+        if let iconFile = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+           let url = Bundle.main.url(forResource: (iconFile as NSString).deletingPathExtension, withExtension: "icns"),
+           let image = NSImage(contentsOf: url) {
+            return image
+        }
+        return DockIconStyle.originalImage
+    }()
 
     /// 与 About 页品牌区同源的金色，保持 Starcat 视觉一致性。
     private let starGold = Color(red: 1.0, green: 0.74, blue: 0.28)
@@ -428,16 +477,21 @@ struct LaunchSplashView: View {
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
 
-            splashDotsFlowBackground
-                .opacity(splashDotsOverlayOpacity)
-                .ignoresSafeArea()
+            Group {
+                if revealPhase >= .icon {
+                    splashDotsFlowBackground
+                        .opacity(splashDotsOverlayOpacity)
+                        .ignoresSafeArea()
 
-            brandGlowLayer
+                    brandGlowLayer
+                        .onAppear { glowDrift = !reduceMotion }
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: revealPhase >= .icon)
 
             VStack(spacing: 16) {
                 appIcon
-                    .scaleEffect(revealPhase >= .icon ? 1 : 0.76)
-                    .opacity(revealPhase >= .icon ? 1 : 0)
+                    .scaleEffect(reduceMotion || revealPhase >= .icon ? 1 : 0.76)
 
                 VStack(spacing: 7) {
                     Text("Starcat")
@@ -451,14 +505,25 @@ struct LaunchSplashView: View {
                         .lineSpacing(2)
                         .frame(maxWidth: 320)
                 }
-                .opacity(revealPhase >= .text ? 1 : 0)
-                .offset(y: revealPhase >= .text ? 0 : 10)
+                .opacity(reduceMotion || revealPhase >= .text ? 1 : 0)
+                .offset(y: reduceMotion || revealPhase >= .text ? 0 : 10)
             }
             .padding(.horizontal, 40)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(true)
-        .onAppear { runEntranceSequence() }
+        .background { LaunchSplashDisplayRefresh(onReady: runEntranceSequence) }
+        .task(id: revealPhase >= .icon) {
+            guard !reduceMotion, revealPhase == .icon else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+            } catch {
+                return
+            }
+            withAnimation(.easeOut(duration: 0.42)) {
+                revealPhase = .text
+            }
+        }
     }
 
     // MARK: - Subviews
@@ -494,7 +559,7 @@ struct LaunchSplashView: View {
     }
 
     private var appIcon: some View {
-        Image(nsImage: DockIconStyle.originalImage)
+        Image(nsImage: Self.bundledIcon)
             .resizable()
             .aspectRatio(contentMode: .fit)
             .frame(width: 96, height: 90)
@@ -552,24 +617,15 @@ struct LaunchSplashView: View {
     // MARK: - Entrance
 
     private func runEntranceSequence() {
+        PerformanceTracer.shared.mark(.startupSplashEffectsStarted)
+        onInitialRefresh()
         if reduceMotion {
-            revealPhase = .complete
+            revealPhase = .text
             return
         }
 
-        glowDrift = true
-
         withAnimation(.spring(response: 0.62, dampingFraction: 0.78)) {
             revealPhase = .icon
-        }
-
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(180))
-            withAnimation(.easeOut(duration: 0.42)) {
-                revealPhase = .text
-            }
-            try? await Task.sleep(for: .milliseconds(320))
-            revealPhase = .complete
         }
     }
 }
@@ -577,13 +633,64 @@ struct LaunchSplashView: View {
 // MARK: - Reveal Phase
 
 private enum RevealPhase: Int, Comparable {
-    case hidden = 0
+    case initial = 0
     case icon = 1
     case text = 2
-    case complete = 3
 
     static func < (lhs: RevealPhase, rhs: RevealPhase) -> Bool {
         lhs.rawValue < rhs.rawValue
+    }
+}
+
+/// 让简单遮罩先有一次随屏幕刷新的绘制机会，再挂载装饰层。数据库与退出时序独立，
+/// 因此最小化、锁屏或显示器休眠都不会阻塞启动完成。
+private struct LaunchSplashDisplayRefresh: NSViewRepresentable {
+    var onReady: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> RefreshView {
+        let view = RefreshView()
+        view.onReady = onReady
+        return view
+    }
+
+    func updateNSView(_ view: RefreshView, context: Context) {
+        view.onReady = onReady
+    }
+
+    static func dismantleNSView(_ view: RefreshView, coordinator: ()) {
+        view.stop()
+    }
+
+    final class RefreshView: NSView {
+        var onReady: (@MainActor () -> Void)?
+        private var refreshLink: CADisplayLink?
+        private var didObserveRefresh = false
+        private var didStartEffects = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil, !didStartEffects else { return }
+            didObserveRefresh = false
+            let link = displayLink(target: self, selector: #selector(didRefresh(_:)))
+            refreshLink = link
+            link.add(to: .main, forMode: .common)
+        }
+
+        func stop() {
+            refreshLink?.invalidate()
+            refreshLink = nil
+        }
+
+        @objc private func didRefresh(_ link: CADisplayLink) {
+            if !didObserveRefresh {
+                didObserveRefresh = true
+                return
+            }
+            stop()
+            didStartEffects = true
+            onReady?()
+        }
     }
 }
 

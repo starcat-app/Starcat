@@ -2712,16 +2712,17 @@ private struct StorageSettingsTab: View {
     /// 首次进入与手动统计读取同一批来源，包括刚生成的产物与会话存储。
     private func loadStorageStatistics(using cleaner: CacheCleaner) async {
         let userID = authSession.state.user?.id
+        async let searchUsage: Void = externalSearchCache.reloadUsageInBackground()
+        async let wikiUsage: Void = wikiCache.reloadUsageInBackground()
+        async let issueUsage: Void = issueTimelineCache.reloadUsageInBackground()
         aiContextStorage.reload()
         codeFlowStorage.reload()
         codebaseMemoryStorage.reload()
         translationCache.reload()
-        externalSearchCache.reload()
-        wikiCache.reload()
-        issueTimelineCache.reload()
         issueCommentDraftCache.reload()
         chatHistoryStore.reload()
         await recommendationCache.reload()
+        _ = await (searchUsage, wikiUsage, issueUsage)
         guard !Task.isCancelled, authSession.state.user?.id == userID else { return }
         await refreshCacheStatistics(using: cleaner)
         await refreshRAGStorageStatistics()

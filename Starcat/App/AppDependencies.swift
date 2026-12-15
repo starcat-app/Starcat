@@ -954,12 +954,21 @@ final class AppDependencies {
 
     // MARK: - 初始化
 
-    /// 生产环境构造：使用真实 DatabaseManager + 根据 useMockOAuth 选择 OAuth Service。
-    ///
-    /// 数据库是 Starcat 的核心数据载体。初始化失败时不能继续构造半可用依赖树，
-    /// 否则后续 Repository 可能在错误路径上读写。这里向上抛出，由 `StarcatApp`
-    /// 展示受控启动失败页，并保留诊断包导出入口。
-    init() throws {
+    /// Preview 保留同步装配入口。正式启动在后台开库，再回到主线程装配服务。
+    convenience init() throws {
+        try self.init(database: Self.openStartupDatabase())
+    }
+
+    /// 测试宿主与正式启动共用库选择规则，测试只迁移内存库。
+    nonisolated static func openStartupDatabase() throws -> any DatabaseManaging {
+        if TestEnvironment.isRunning {
+            return try InMemoryDatabaseManager()
+        }
+        return try DatabaseManager(userId: nil)
+    }
+
+    /// 使用已完成迁移的库构造服务，避免依赖树读写未就绪的库。
+    init(database db: any DatabaseManaging) {
         // 启动期记录五个自建后端 API 的实际 baseURL（DEBUG 会标 `[DEV]`，方便确认
         // 当前到底打的是 fly.dev 生产端点还是 127.0.0.1 本地端点）。
         // 详见 `AppEndpoints.swift` 头注释里的"使用方式"。
@@ -968,18 +977,6 @@ final class AppDependencies {
         // 2026-06-12 多账号 DB 隔离：DatabaseManager 不再单例，启动期用 `userId: nil`
         // 走 `users/_anonymous` 占位 DB；AuthSession 在登录成功后通过 onUserSessionChanged
         // closure 触发 `database.reopen(userId:)` 切到该 user 的 DB。
-        let db: any DatabaseManaging
-        do {
-            // XCTest 会在运行夹具前构造 App；不要让测试 host 给本机匿名库执行正式迁移。
-            if TestEnvironment.isRunning {
-                db = try InMemoryDatabaseManager()
-            } else {
-                db = try DatabaseManager(userId: nil)
-            }
-        } catch {
-            // 统一交给 StarcatApp 顶层映射并记录一次 critical issue，避免同一启动失败双记。
-            throw error
-        }
         self.database = db
         let widgetCoordinator = WidgetRefreshCoordinator(database: db)
         self.widgetRefreshCoordinator = widgetCoordinator
@@ -2091,8 +2088,12 @@ final class AppDependencies {
         session.onUserSessionChanged = { [weak self] userId, persist, publish in
             guard let self else { throw AccountSessionError.activationFailed }
             self.isChangingWorkspaceAccount = true
+            let barrier = PerformanceTracer.shared.begin(.accountSwitchBarrier)
+            defer { PerformanceTracer.shared.end(barrier) }
+            let drain = PerformanceTracer.shared.begin(.accountSwitchDrain)
             let previousUserID = self.database.currentUserId
             self.screensaverRefreshCoordinator.beginAccountChange(to: userId)
+            self.widgetRefreshCoordinator.beginAccountChange(to: userId)
             self.autoTidyScheduler.prepareForAccountChange()
             self.githubNotificationPoller.stop()
             self.externalStarInbox.stop()
@@ -2103,7 +2104,7 @@ final class AppDependencies {
             async let warmupWork: Void = self.initialWarmupCoordinator.prepareForAccountChange()
             async let indexWork: Void = self.semanticIndexBuilder.prepareForAccountChange()
             async let inboxWork: Void = self.githubNotificationInboxService.prepareForAccountChange()
-            await self.iCloudSync.beginAccountChange()
+            async let cloudWork: Void = self.iCloudSync.beginAccountChange()
             defer {
                 // 失败也保留了原库和身份，两者一致即可解开屏障。
                 let accountIsConsistent = self.database.currentUserId == self.authSession.state.user?.id
@@ -2120,37 +2121,34 @@ final class AppDependencies {
                 self.isChangingWorkspaceAccount = false
                 self.iCloudSync.finishAccountChange()
                 self.screensaverRefreshCoordinator.finishAccountChange()
+                self.widgetRefreshCoordinator.finishAccountChange(succeeded: accountIsConsistent)
             }
-            // P2-11：账号切换屏障整体区间；DatabaseManager 的 database.open /
-            // database.migrate 会作为嵌套子区间落在其中，Instruments 按嵌套解读。
-            let barrier = PerformanceTracer.shared.begin(.accountSwitchBarrier)
-            defer { PerformanceTracer.shared.end(barrier) }
-            // 先等公共任务真实退出，再让任何领域服务切换数据库，避免旧账号句柄串库。
+            // 先关闭入口并等待在途任务退出，再开放新数据库。彼此独立的停机可以和旧任务清理重叠。
             self.skillEvaluation.beginAccountChange()
             self.gistAuthorization.cancel()
             self.gistWorkspace.reset()
-            await self.gistService.prepareForAccountChange()
+            async let gistWork: Void = self.gistService.prepareForAccountChange()
             await mcpFacade.publicCapabilities?.prepareForAccountChange()
-            await self.userProjectSyncService.prepareForAccountChange()
+            async let projectWork: Void = self.userProjectSyncService.prepareForAccountChange()
             self.externalStarInbox.resetForAccountChange()
             // 自定义索引跨账号共用同一名称。真实登出/切号必须先清空；冷启动从
             // anonymous 占位库恢复同一账号时可保留到切库后的内容指纹核验。
-            await self.repositorySpotlightService.prepareForAccountChange(to: userId)
-            // 先清空共享快照再切数据库，避免 Widget 在切换窗口继续展示旧账号内容。
-            self.widgetRefreshCoordinator.publishEmpty(
-                state: userId == nil ? .signedOut : .preparing
-            )
+            async let spotlightWork: Void = self.repositorySpotlightService.prepareForAccountChange(to: userId)
             await self.mainWindowWorkspaceSession?.endAccountSession(dependencies: self)
             self.ragComposerDraftStore.removeAll()
             self.workspaceRAGDraftFile = nil
             // 摘要 session 是进程内、按当前用户数据库构建的状态。先取消并清空，
             // 避免旧用户尚未完成的生成在切库后继续写入或显示给新用户。
-            await self.repoAIInsightSessionStore.removeAll()
-            await self.wikiKnowledgeBackfillCoordinator.suspendForUserDatabaseChange()
-            await self.knowledgeRAGIndexBuilder.suspendForUserDatabaseChange()
-            await self.knowledgeBaseMetadataSnapshotCache.removeAll()
+            async let insightWork: Void = self.repoAIInsightSessionStore.removeAll()
+            async let wikiWork: Void = self.wikiKnowledgeBackfillCoordinator.suspendForUserDatabaseChange()
+            async let ragWork: Void = self.knowledgeRAGIndexBuilder.suspendForUserDatabaseChange()
             await self.dataContributionCoordinator.suspendForAccountChange()
+            _ = await (insightWork, wikiWork, ragWork)
+            await self.knowledgeBaseMetadataSnapshotCache.removeAll()
             _ = await (releaseWork, scoreWork, healthWork, prefetchWork, warmupWork, indexWork, inboxWork)
+            _ = await (cloudWork, gistWork, projectWork, spotlightWork)
+            PerformanceTracer.shared.end(drain)
+            let activation = PerformanceTracer.shared.begin(.accountSwitchActivation)
             var switchError: Error?
             do {
                 try await self.switchUserDatabase(to: userId, persist: persist, publish: publish)
@@ -2172,12 +2170,15 @@ final class AppDependencies {
                 )
                 self.widgetRefreshCoordinator.publishEmpty(state: .unavailable)
             }
+            PerformanceTracer.shared.end(activation)
+            let resume = PerformanceTracer.shared.begin(.accountSwitchResume)
+            defer { PerformanceTracer.shared.end(resume) }
             self.knowledgeRAGIndexBuilder.resumeAfterUserDatabaseChange()
             self.wikiKnowledgeBackfillCoordinator.resumeAfterUserDatabaseChange()
             self.userProjectSyncService.finishAccountChange(userID: self.database.currentUserId)
             // 即使 reopen 失败也绑定 database 的真实 currentUserId，不能假设目标账号已生效。
             await self.dataContributionCoordinator.activate(accountID: self.database.currentUserId)
-            await self.dataContributionSettings.reload(accountID: self.database.currentUserId)
+            async let contributionPreferences: Void = self.dataContributionSettings.reload(accountID: self.database.currentUserId)
 
             // HOM-199 B1：DB 切到新用户后立即 reload StarredRegistry。
             //
@@ -2193,9 +2194,9 @@ final class AppDependencies {
             // 走 reload 会从 anonymous DB 读到空集，等价 `clearOnSignOut()`，不冲突。
             // 失败容忍：reload 内部已 try/catch + 日志，不会向外抛错破坏 closure 语义。
             await self.starredRegistryBootstrapper.reload()
+            await contributionPreferences
             if self.database.currentUserId != nil {
                 self.repositorySpotlightService.scheduleRebuild()
-                await self.widgetRefreshCoordinator.publishReady()
             }
             self.gistService.finishAccountChange(
                 succeeded: self.database.currentUserId == self.authSession.state.user?.id
@@ -2206,8 +2207,8 @@ final class AppDependencies {
                 }
                 throw switchError
             }
-            // Gist 本地读取要等切号屏障结束。activate 里那次可能仍被挡下，这里再读当前账号库。
-            await self.activityCategoryCountService.refreshGistCount()
+            // Gist 校准在入口解除后异步读取，计数服务以 scope revision 拒绝迟到结果。
+            Task { await self.activityCategoryCountService.refreshGistCount() }
         }
 
         // 启动期 reload：异步 Task，不阻塞 init。测试 host 跳过避免触发 DB 启动期成本。
@@ -2311,8 +2312,9 @@ final class AppDependencies {
             databaseRevision: databaseScopeRevision
         )
         if userId != nil {
-            await batchAIQueueService.restoreDraftIfNeeded()
-            await githubStarListAIGroupingSession.restoreDraftIfNeeded()
+            async let taggingDraft: Void = batchAIQueueService.restoreDraftIfNeeded()
+            async let groupingDraft: Void = githubStarListAIGroupingSession.restoreDraftIfNeeded()
+            _ = await (taggingDraft, groupingDraft)
         }
     }
 

@@ -432,7 +432,7 @@ struct SemanticSearchTests {
 
     // MARK: - P2-2（2026-11-22 性能专项）：单仓刷新摘要读取走限定 repo 查询
 
-    @Test("P2-2: 单仓索引用 fetchLatest(repoId:)，多仓仍走全表去重")
+    @Test("单仓与批量索引都限定摘要查询范围")
     @MainActor func loadAISummaryLookupRoutesSingleRepoToScopedQuery() async throws {
         let suiteName = "semantic-search-summary-route"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -469,11 +469,12 @@ struct SemanticSearchTests {
         #expect(lastQueriedID == 1)
         #expect(single == [1: recordA])
 
-        // 多仓批量索引仍走全表去重，避免 N 次单查询。
+        // 多仓走限定 ID 的批量查询。
         let batch = await service.loadAISummaryLookup(repos: [repoA, repoB])
         let (latestAfterBatch, perRepoAfterBatch, _) = await summaryRepo.callCounts
         #expect(latestAfterBatch == 1)
-        #expect(perRepoAfterBatch == 1)
+        #expect(perRepoAfterBatch == 0)
+        #expect(await summaryRepo.batchRepoIDs == [[1, 2]])
         #expect(batch == [1: recordA, 2: recordB])
     }
 
@@ -534,6 +535,7 @@ struct SemanticSearchTests {
         private let latestByRepoID: [Int64: AISummaryRecord]
         private(set) var fetchLatestCount = 0
         private(set) var fetchLatestPerRepoCount = 0
+        private(set) var batchRepoIDs: [[Int64]] = []
         private(set) var lastQueriedRepoID: Int64?
 
         init(latestByRepoID: [Int64: AISummaryRecord] = [:]) {
@@ -560,6 +562,11 @@ struct SemanticSearchTests {
         func fetchLatestPerRepo() async throws -> [Int64: AISummaryRecord] {
             fetchLatestPerRepoCount += 1
             return latestByRepoID
+        }
+
+        func fetchLatestPerRepo(repoIDs: [Int64]) async throws -> [Int64: AISummaryRecord] {
+            batchRepoIDs.append(repoIDs)
+            return latestByRepoID.filter { repoIDs.contains($0.key) }
         }
 
         func fetchRepoIDsWithSummary() async throws -> Set<Int64> {
@@ -1130,6 +1137,8 @@ struct SemanticIndexProgressSinkTests {
         let perRepo = try await repository.fetchLatestPerRepo()
         #expect(perRepo[1] == latestForRepo1)
         #expect(scoped == perRepo[1])
+        let batch = try await repository.fetchLatestPerRepo(repoIDs: Array(3...1_300) + [1, 1])
+        #expect(batch == [1: latestForRepo1])
     }
 
     @Test("底栏向量 chip：刷新中优先进度，空闲看覆盖率，0 条为未就绪")

@@ -218,6 +218,26 @@ struct GRDBRepoTagRepository: RepoTagRepositoryProtocol {
         }
     }
 
+    /// 单次读事务内流式取关联，避免重复扫 rel 表、构造 Row 数组及在主线程重新汇总。
+    func fetchSidebarTagSnapshot() async throws -> RepoTagSidebarSnapshot {
+        try await database.writer.read { db in
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT rt.repo_id, rt.tag_id, COALESCE(r.is_starred, 0) AS is_starred
+                FROM repo_tags rt LEFT JOIN repos r ON r.id = rt.repo_id
+                """)
+            var snapshot = RepoTagSidebarSnapshot()
+            while let row = try rows.next() {
+                let repoID: Int64 = row["repo_id"]
+                let tagID: String = row["tag_id"]
+                let isStarred: Bool = row["is_starred"]
+                snapshot.idsByRepo[repoID, default: []].insert(tagID)
+                snapshot.totalCounts[tagID, default: 0] += 1
+                if isStarred { snapshot.starredCounts[tagID, default: 0] += 1 }
+            }
+            return snapshot
+        }
+    }
+
     private func postTagsDidChange(repoId: Int64) {
         NotificationCenter.default.post(
             name: .repoTagsDidChange,

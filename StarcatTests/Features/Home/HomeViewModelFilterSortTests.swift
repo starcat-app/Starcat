@@ -94,6 +94,37 @@ struct HomeViewModelFilterSortTests {
         )
     }
 
+    @Test("智能集合卡片只取已绑定标签，并按排序值和名称排列")
+    func smartCollectionCardTagsUseCurrentSidebarSnapshot() async throws {
+        let (vm, db, _) = try makeSUT()
+        let tags = GRDBTagRepository(database: db)
+        let assignments = GRDBRepoTagRepository(database: db)
+        for repoID in [Int64(1), 2, 3] {
+            try await insertRepo(db, id: repoID, fullName: "o/card-\(repoID)", stars: 0,
+                                 starredAt: "2026-05-01T00:00:00Z")
+        }
+        for tag in [
+            Tag.fixture(id: "later", name: "A", sortOrder: 2),
+            .fixture(id: "beta", name: "C", sortOrder: 1),
+            .fixture(id: "alpha", name: "B", sortOrder: 1),
+        ] {
+            try await tags.create(tag)
+            try await assignments.addTag(repoId: 1, tagId: tag.id)
+        }
+        try await assignments.addTag(repoId: 2, tagId: "beta")
+        await vm.reloadItems(forceRefresh: true)
+        await vm.refreshSidebar()
+
+        let page = vm.smartCollectionCardTags(for: vm.items)
+        #expect(page[1]?.map(\.id) == ["alpha", "beta", "later"])
+        #expect(page[2]?.map(\.id) == ["beta"])
+        #expect(page[3] == nil)
+
+        try await assignments.addTag(repoId: 3, tagId: "later")
+        await vm.refreshSidebar()
+        #expect(vm.smartCollectionCardTags(for: vm.items.filter { $0.id == 3 })[3]?.map(\.id) == ["later"])
+    }
+
     @Test("今日 Star 计数独立于筛选，跨天和时区变化后重新计算")
     func dailyStarCountsFollowCalendarInsteadOfListFilters() async throws {
         let (vm, db, _) = try makeSUT()

@@ -28,6 +28,47 @@ import Foundation
 @Suite("PAT direct sign-in")
 struct AuthSessionPATSignInTests {
 
+    @Test("缓存恢复在用户库就绪后解除启动等待，旧凭据等待服务器验证", arguments: [false, true])
+    @MainActor
+    func localRestoreReadinessRequiresAnAssociatedDatabase(hasSavedAccount: Bool) async throws {
+        let keychain = InMemoryKeychain()
+        let user = Self.makeMockUser(id: 4242)
+        let token = "test-token"
+        if hasSavedAccount {
+            var vault = GitHubAccountVault()
+            vault.activate(user, token: token)
+            try keychain.saveGitHubAccounts(vault)
+        } else {
+            try keychain.storeGithubToken(token)
+        }
+        var databaseID: Int64?
+        var signaledLocalReady = false
+        let session = AuthSession(
+            oauthService: MockGithubOAuthService(simulatedDelay: 0),
+            apiClient: MockGitHubAPIClient(),
+            keychain: keychain,
+            verifyCredential: { _ in
+                #expect(signaledLocalReady == hasSavedAccount)
+                #expect(databaseID == (hasSavedAccount ? user.id : nil))
+                return user
+            }
+        )
+        session.activeDatabaseUserID = { databaseID }
+        session.onUserSessionChanged = { requestedID, persist, publish in
+            try persist()
+            databaseID = requestedID
+            publish()
+        }
+
+        await session.restoreStoredSession {
+            #expect(databaseID == user.id)
+            #expect(session.state.user?.id == user.id)
+            signaledLocalReady = true
+        }
+        #expect(session.state.user?.id == user.id)
+        #expect(signaledLocalReady == hasSavedAccount)
+    }
+
     // MARK: - 成功路径
 
     @Test("PAT 验证成功 → state 切到 authenticated + token 落 Keychain + onUserSessionChanged(user.id)")

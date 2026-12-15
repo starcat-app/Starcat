@@ -155,6 +155,9 @@ actor ReadmeAttachmentImageCache {
         return URLSession(configuration: config)
     }()
     private var disk: DiskStorage.Backend<Data>?
+    private var cachedBytes: UInt?
+    private var lastMaintenance: ContinuousClock.Instant?
+    private static let maintenanceInterval: Duration = .seconds(300)
     private var generation = UUID()
     private var inflight: [String: (id: UUID, task: Task<ReadmeAttachmentImage, Error>)] = [:]
 
@@ -173,11 +176,11 @@ actor ReadmeAttachmentImageCache {
         guard let remote = ReadmeAttachmentImageURL.remoteURL(for: source) else { throw URLError(.unsupportedURL) }
         let identity = source.host == "attachment" ? remote.lastPathComponent : remote.absoluteString
         let key = "\(accountID.map(String.init) ?? "_anonymous")/\(identity)"
+        if let pending = inflight[key] { return try await pending.task.value }
         if let data = try? storage().value(forKey: key, extendingExpiration: .none),
            let image = try? PropertyListDecoder().decode(ReadmeAttachmentImage.self, from: data) {
             return image
         }
-        if let pending = inflight[key] { return try await pending.task.value }
         let id = UUID()
         let currentGeneration = generation
         let task = Task { try await fetchAndStore(remote, key: key, generation: currentGeneration) }
@@ -193,14 +196,17 @@ actor ReadmeAttachmentImageCache {
         generation = UUID()
         for pending in inflight.values { pending.task.cancel() }
         inflight.removeAll()
-        try storage().removeAll()
+        let storage = try storage()
+        cachedBytes = nil
+        try storage.removeAll()
+        cachedBytes = 0
+        lastMaintenance = .now
     }
 
     /// 现有设置页把附件容量并入“图片缓存”，无需新增文案或第二个清理按钮。
     func diskSize() -> UInt {
         guard let storage = try? storage() else { return 0 }
-        _ = try? storage.removeExpiredValues()
-        return (try? storage.totalSize()) ?? 0
+        return (try? maintain(storage)) ?? (try? storage.totalSize()) ?? 0
     }
 
     /// 在后台 actor 上惰性创建存储，不让初始化和图片文件读取阻塞主线程。
@@ -209,10 +215,29 @@ actor ReadmeAttachmentImageCache {
         var config = DiskStorage.Config(name: "readme-attachments", sizeLimit: sizeLimit, directory: directory)
         config.expiration = expiration
         let created = try DiskStorage.Backend<Data>(config: config)
-        _ = try? created.removeExpiredValues()
-        _ = try? created.removeSizeExceededValues()
         disk = created
+        _ = try? maintain(created)
         return created
+    }
+
+    /// 定期核对磁盘事实。只有实际接近容量时才进入 Kingfisher 的 LRU 目录排序。
+    @discardableResult
+    private func maintain(_ storage: DiskStorage.Backend<Data>) throws -> UInt {
+        cachedBytes = nil
+        _ = try storage.removeExpiredValues()
+        var size = try storage.totalSize()
+        if sizeLimit > 0, size >= sizeLimit {
+            _ = try storage.removeSizeExceededValues()
+            size = try storage.totalSize()
+        }
+        cachedBytes = size
+        lastMaintenance = .now
+        return size
+    }
+
+    private func fileSize(at url: URL) -> UInt {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes?[.size] as? NSNumber)?.uintValue ?? 0
     }
 
     /// 单个共享任务负责写盘；写盘失败仍返回已下载图片，不能让缓存故障变成裂图。
@@ -221,12 +246,25 @@ actor ReadmeAttachmentImageCache {
         try Task.checkCancellation()
         guard generation == expected else { throw URLError(.cancelled) }
         guard !image.data.isEmpty, image.mimeType.hasPrefix("image/") else { throw URLError(.cannotDecodeContentData) }
+        // 原图已超预算时直接交付，避免为无法落盘的图片再分配一整份 plist。
+        guard UInt(image.data.count) <= sizeLimit else { return image }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         if let storage = try? storage(), let data = try? encoder.encode(image), data.count <= sizeLimit {
-            try? storage.store(value: data, forKey: key, writeOptions: .atomic)
-            _ = try? storage.removeExpiredValues()
-            _ = try? storage.removeSizeExceededValues()
+            let file = storage.cacheFileURL(forKey: key)
+            let priorSize = fileSize(at: file)
+            do {
+                try storage.store(value: data, forKey: key, writeOptions: .atomic)
+                if let cachedBytes {
+                    self.cachedBytes = cachedBytes - min(cachedBytes, priorSize) + fileSize(at: file)
+                }
+                let sweepDue = lastMaintenance.map { $0.duration(to: .now) >= Self.maintenanceInterval } ?? true
+                if sweepDue || (cachedBytes ?? sizeLimit) >= sizeLimit {
+                    try maintain(storage)
+                }
+            } catch {
+                cachedBytes = nil
+            }
         }
         return image
     }

@@ -118,6 +118,50 @@ struct FollowGraphAvatarCacheTests {
         #expect(await downloads.count == 3)
     }
 
+    @Test("并发请求与不同重试标记共用同一张图谱头像下载")
+    func concurrentLoadsShareDownload() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = Downloads()
+        let cache = FollowGraphAvatarCache(cacheName: "avatars", directory: directory, loader: { _ in
+            try? await Task.sleep(for: .milliseconds(40))
+            return await downloads.load()
+        })
+        let retry = try #require(URL(string: Self.load.absoluteString + "&attempt=2"))
+        async let first = cache.image(for: Self.load)
+        async let second = cache.image(for: retry)
+        let images = try await (first, second)
+        #expect(images.0.data == Self.gif)
+        #expect(images.1.data == Self.gif)
+        #expect(try await cache.image(for: Self.local).data == Self.gif)
+        #expect(await downloads.count == 1)
+    }
+
+    @Test("清理令在途头像失效，下载迟到也不会重新填充磁盘")
+    func cacheClearInvalidatesPendingDownload() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gate = DownloadGate()
+        let cache = FollowGraphAvatarCache(cacheName: "avatars", directory: directory, loader: { _ in
+            await gate.wait()
+            return Self.gif
+        })
+        let download = Task { try await cache.image(for: Self.load) }
+        for _ in 0..<100 {
+            if await gate.started { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await gate.started)
+        await cache.cancelPendingDownloads()
+        await gate.finish()
+        await #expect(throws: CancellationError.self) {
+            _ = try await download.value
+        }
+        await #expect(throws: URLError.self) {
+            _ = try await cache.image(for: Self.local)
+        }
+    }
+
     @Test("节点复用卡片 224px 缓存，卡片成功后可补齐 64px key")
     func cardSizeReuse() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

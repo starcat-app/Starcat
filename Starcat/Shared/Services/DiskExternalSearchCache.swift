@@ -44,6 +44,7 @@ final class DiskExternalSearchCache {
 
     private(set) var totalBytes: Int64 = 0
     private(set) var itemCount: Int = 0
+    @ObservationIgnored private var usage = JSONCacheFileUsage()
 
     private let fileManager: FileManager
     private let rootOverride: URL?
@@ -121,21 +122,21 @@ final class DiskExternalSearchCache {
         if fileManager.fileExists(atPath: root.path) {
             try fileManager.removeItem(at: root)
         }
-        reload()
+        usage.replace(with: JSONCacheFileUsage())
+        publishUsage()
     }
 
     func reload() {
-        guard let root = try? rootURL(), fileManager.fileExists(atPath: root.path) else {
-            totalBytes = 0
-            itemCount = 0
-            return
-        }
-        let files = collectJSONFiles(under: root)
-        itemCount = files.count
-        totalBytes = files.reduce(Int64(0)) { total, url in
-            let size = ((try? fileManager.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
-            return total + size
-        }
+        usage.replace(with: JSONCacheFileUsage.scan(root: try? rootURL(), fileManager: fileManager))
+        publishUsage()
+    }
+
+    func reloadUsageInBackground() async {
+        let revision = usage.revision
+        let snapshot = await JSONCacheFileUsage.scanInBackground(root: try? rootURL())
+        guard !Task.isCancelled, revision == usage.revision else { return }
+        usage.replace(with: snapshot)
+        publishUsage()
     }
 
     nonisolated static func globalCacheKey(
@@ -158,21 +159,20 @@ final class DiskExternalSearchCache {
         let attrs = try fileManager.attributesOfItem(atPath: fileURL.path)
         let modifiedAt = (attrs[.modificationDate] as? Date) ?? .distantPast
         guard Date().timeIntervalSince(modifiedAt) <= maxIdle else {
-            try? fileManager.removeItem(at: fileURL)
-            reload()
+            removeFile(at: fileURL)
             return nil
         }
         let data = try Data(contentsOf: fileURL)
         do {
             let value = try valueDecoder.decode(type, from: CacheJSONCodec.unpack(data))
             if let savedBytes = CacheJSONCodec.migrateFileIfSmaller(data, at: fileURL) {
-                totalBytes = max(0, totalBytes - savedBytes)
+                usage.record(Int64(data.count) - savedBytes, at: fileURL)
+                publishUsage()
             }
             try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL.path)
             return value
         } catch {
-            try? fileManager.removeItem(at: fileURL)
-            reload()
+            removeFile(at: fileURL)
             return nil
         }
     }
@@ -181,7 +181,20 @@ final class DiskExternalSearchCache {
         try fileManager.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try CacheJSONCodec.pack(valueEncoder.encode(value))
         try data.write(to: fileURL, options: [.atomic])
-        reload()
+        usage.record(Int64(data.count), at: fileURL)
+        publishUsage()
+    }
+
+    private func removeFile(at url: URL) {
+        if (try? fileManager.removeItem(at: url)) != nil {
+            usage.record(nil, at: url)
+            publishUsage()
+        }
+    }
+
+    private func publishUsage() {
+        if totalBytes != usage.totalBytes { totalBytes = usage.totalBytes }
+        if itemCount != usage.itemCount { itemCount = usage.itemCount }
     }
 
     private func rootURL() throws -> URL {
@@ -214,19 +227,6 @@ final class DiskExternalSearchCache {
             .appendingPathComponent(provider.rawValue, isDirectory: true)
             .appendingPathComponent("\(repoID)", isDirectory: true)
             .appendingPathComponent("\(key).json")
-    }
-
-    private func collectJSONFiles(under dir: URL) -> [URL] {
-        var out: [URL] = []
-        let children = (try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        for child in children {
-            if child.hasDirectoryPath {
-                out.append(contentsOf: collectJSONFiles(under: child))
-            } else if child.pathExtension == "json" {
-                out.append(child)
-            }
-        }
-        return out
     }
 
     private static func assertHexKey(_ key: String) throws {

@@ -23,7 +23,7 @@ Starcat 的交互列表必须在普通滚动、快速滑到底部、筛选后尾
 - 本地完整数据集的分片分页。
 - SQLite / GRDB 的 `limit + offset` 分页。
 - REST / GraphQL 的 page、offset 或 cursor 分页。
-- `List`、`ScrollView + LazyVStack` 等自动加载列表。
+- `List`、`ScrollView + LazyVStack`、中栏 `NSTableView` 等自动加载列表。
 
 不适用于后台全量同步、离线批处理或必须完整遍历远端 API 的任务；这些流程没有“可见窗口”，应在各自的同步或任务规范中定义并发、重试和断点恢复。独立 `supports/` 仓库的表格页码分页遵循各仓库规则，不能直接套用本规范的滚动触发器。
 
@@ -37,11 +37,11 @@ Starcat 的交互列表必须在普通滚动、快速滑到底部、筛选后尾
 | `hasMore` | 数据源明确表示仍存在下一页 |
 | `isLoading` | 初次加载、刷新、筛选重建或 append 正占用分页通道 |
 | `identity` | 查询、筛选、排序、来源等共同组成的列表身份 |
-| `prefetchDistance` | 距可见列表尾部多少行时开始预取；全项目固定为 10 |
+| `prefetchDistance` | 通用列表固定为 10。仓库卡片用 `repoCardPrefetchDistance`，固定为 35 |
 
 `prefetchDistance` 是触发距离，不是每页大小。每页大小由数据源与性能要求决定，禁止因为预取距离为 10 就把所有 API page size 强制改成 10。
 
-主窗口的星标、探索与活动中栏仓库列表使用 `ListPaginationPolicy.repoCardPageSize`，首批和追加均为最多 20 条。中栏列表容器通过 `.automaticListPagination(...)` 提供当前快照，行通过 `.automaticListPagination(appearingIndex:)` 报告实际视口位置。多个尾行进入视口时，同一快照只请求一次。筛选后不足 10 条时按来源允许的范围补页。
+主窗口星标管理的仓库卡片首批 48 条，前三次各追加 40 条，累计 168 条后每次追加 120 条。其他来源沿用各自的分页契约，通用仓库卡片页默认 20 条。中栏通过 `.automaticListPagination(...)` 提供快照，`RepoCardTable` 从原生视口报告过滤后的末行索引。剩余 35 项以内时使用同一 `RepoCardPaginationGate`。启用过滤补页的来源同样使用共享阈值，并遵守来源预算。SwiftUI 的共用卡片分页修饰器仍可报告行自己的实际可见性。
 
 ## 强制规则
 
@@ -65,7 +65,7 @@ ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
 }
 ```
 
-共享策略统一在剩余 10 个可见项时预取。任何页面不得复制 `10` 或另设相近阈值；确有产品差异时，先修改本规范并说明理由，再调整共享策略。
+通用策略在剩余 10 个可见项时预取，仓库卡片策略在剩余 35 项时预取。入口统一读取 `ListPaginationPolicy`，产品差异先登记在本规范，再调整共享策略。
 
 ### 2. 索引与数量必须使用同一坐标系
 
@@ -233,11 +233,11 @@ manualPage += 1
 
 新增或调整分页列表时，至少覆盖与改动相关的以下边界：
 
-1. 剩余 10 行触发，剩余 11 行不触发。
+1. 通用列表剩余 10 行触发，剩余 11 行不触发。仓库卡片分别验证剩余 35 和 36 行。
 2. 短列表、空列表、非法索引和 `hasMore=false` 不越界。
 3. 行在请求进行中出现，成功 append 后能重新评估。
 4. 连续多个触发最多产生一个并发 append。
-5. 筛选后 0～9 个可见项能按边界补页；达到 10 个或耗尽后停止。
+5. 筛选后的稀疏视口按对应策略和来源预算补页，达到 10／35 项或耗尽后停止。
 6. query / filter / sort / source identity 变化后重置分页并丢弃旧响应。
 7. 失败不跳页、不清空当前内容、不形成自动重试循环。
 8. 重叠页面按稳定 ID 去重且保持顺序。

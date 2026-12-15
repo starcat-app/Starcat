@@ -221,7 +221,12 @@ final class SearchCenterViewModel {
     var candidates: [SearchCandidate] {
         let snapshot = currentCandidateSnapshot
         guard let resultFilter else { return snapshot.candidates }
-        return matchingCandidates(resultFilter, in: snapshot)
+        if let cached = filteredCandidatesCache, cached.filter == resultFilter {
+            return cached.candidates
+        }
+        let candidates = snapshot.indicesByFilter[resultFilter, default: []].map { snapshot.candidates[$0] }
+        filteredCandidatesCache = (resultFilter, candidates)
+        return candidates
     }
 
     /// 候选快照缓存键：coordinator 结果版本 + 发现代次 + 影响合并的会话状态。
@@ -239,14 +244,8 @@ final class SearchCenterViewModel {
     /// 计数，改造前每个读取方都重建一遍完整候选管线（合并 + 排序 + 过滤）。
     private struct CandidateSnapshot {
         let candidates: [SearchCandidate]
-        /// 来源归属按 coordinator 基础结果计算：发现合并不进任何来源计数，
-        /// 只进发现计数；两个集合在派生筛选时复用，不再每次访问重建。
-        let repositoryIDsBySource: [SearchSource: Set<RepoIdentity>]
-        let referenceIDsBySource: [SearchSource: Set<String>]
-        /// 与对应筛选列表一致的去重数，按来源预计算，读取时 O(1) 查表。
-        let countsBySource: [SearchSource: Int]
-        /// 只计去重后的发现仓库，不包含网页资料或 API 命中总数。
-        let discoveryCount: Int
+        /// 每个来源只保存有序位置。多来源仓库只持有一份卡片数据；每次也只实例化当前筛选列表。
+        let indicesByFilter: [SearchResultFilter: [Int]]
     }
 
     /// 缓存自身不进 Observation：命中路径只消费键里的 tracked 值
@@ -254,6 +253,8 @@ final class SearchCenterViewModel {
     /// 任何输入变化都会让键失配并重建一次快照。
     @ObservationIgnored
     private var candidateSnapshotCache: (key: CandidateSnapshotKey, snapshot: CandidateSnapshot)?
+    @ObservationIgnored
+    private var filteredCandidatesCache: (filter: SearchResultFilter, candidates: [SearchCandidate])?
 
     /// 当前有效的候选快照：键命中直接复用，任何输入变化后重建一次。
     private var currentCandidateSnapshot: CandidateSnapshot {
@@ -266,21 +267,21 @@ final class SearchCenterViewModel {
         if let cache = candidateSnapshotCache, cache.key == key { return cache.snapshot }
         let snapshot = rebuildCandidateSnapshot(scope: key.scope, includeWebInAll: key.includeWebInAll)
         candidateSnapshotCache = (key, snapshot)
+        filteredCandidatesCache = nil
         return snapshot
     }
 
     /// 内容策略与多来源合并先完成，再生成快照；计数始终基于这一完整快照。
     private func rebuildCandidateSnapshot(scope: SearchScope, includeWebInAll: Bool) -> CandidateSnapshot {
         var repositories = coordinator.repositories
-        var repositoryIndices = Dictionary(uniqueKeysWithValues: repositories.enumerated().map {
-            ($0.element.id, $0.offset)
-        })
         var references = coordinator.references
-        var seenReferenceIDs = Set(references.map(\.id))
 
         // 同一个仓库只显示一行，但保留发现来源和理由；否则本地命中会吞掉发现标记，
         // 导致列表已有候选而“智能发现”计数为零。库内状态继续以基础结果为准。
         if scope == .all, let latestDiscoveryResult {
+            var repositoryIndices = Dictionary(uniqueKeysWithValues: repositories.enumerated().map {
+                ($0.element.id, $0.offset)
+            })
             for candidate in latestDiscoveryResult.repositories {
                 if let index = repositoryIndices[candidate.id] {
                     repositories[index].discovery = candidate.discovery
@@ -293,6 +294,7 @@ final class SearchCenterViewModel {
             }
             // AI 取证许可与资料卡展示是两个开关；隐藏网页卡片仍保留仓库的证据链接。
             if includeWebInAll {
+                var seenReferenceIDs = Set(references.map(\.id))
                 for reference in latestDiscoveryResult.references
                 where seenReferenceIDs.insert(reference.id).inserted {
                     references.append(reference)
@@ -304,82 +306,50 @@ final class SearchCenterViewModel {
             where candidate.discovery?.kind == .modelMatch {
                 ranks[candidate.identity.normalizedFullName] = candidate.discovery?.rank ?? index
             }
-            repositories = repositories.enumerated().sorted { left, right in
-                let leftRank = ranks[left.element.identity.normalizedFullName]
-                let rightRank = ranks[right.element.identity.normalizedFullName]
-                if leftRank != rightRank {
-                    return (leftRank ?? Int.max) < (rightRank ?? Int.max)
-                }
-                return left.offset < right.offset
-            }.map(\.element)
+            if !ranks.isEmpty {
+                repositories = repositories.enumerated().sorted { left, right in
+                    let leftRank = ranks[left.element.identity.normalizedFullName]
+                    let rightRank = ranks[right.element.identity.normalizedFullName]
+                    if leftRank != rightRank {
+                        return (leftRank ?? Int.max) < (rightRank ?? Int.max)
+                    }
+                    return left.offset < right.offset
+                }.map(\.element)
+            }
         }
 
+        // 普通来源只认基础搜索的贡献。发现合并可补充卡片证据，但不能增加普通来源计数。
+        let sourcesByRepo = Dictionary(uniqueKeysWithValues: coordinator.repositories.map { ($0.id, $0.sources) })
+        var sourcesByReference: [String: Set<SearchSource>] = [:]
+        for reference in coordinator.references {
+            sourcesByReference[reference.id, default: []].insert(reference.source)
+        }
         let blockedIDs = contentSummary.blockedIDs
-        let candidates = repositories.filter { !blockedIDs.contains($0.contentKey) }.map(SearchCandidate.repository)
-            + references.filter { !blockedIDs.contains($0.contentKey) }.map(SearchCandidate.reference)
-
-        var repositoryIDsBySource: [SearchSource: Set<RepoIdentity>] = [:]
-        var referenceIDsBySource: [SearchSource: Set<String>] = [:]
-        var countsBySource: [SearchSource: Int] = [:]
-        for source in SearchSource.allCases {
-            repositoryIDsBySource[source] = Set(
-                coordinator.repositories.filter { $0.sources.contains(source) }.map(\.id)
-            )
-            referenceIDsBySource[source] = Set(
-                coordinator.references.filter { $0.source == source }.map(\.id)
-            )
-            let repositoryIDs = repositoryIDsBySource[source] ?? []
-            let referenceIDs = referenceIDsBySource[source] ?? []
-            countsBySource[source] = candidates.filter { candidate in
-                switch candidate {
-                case .repository(let repository): return repositoryIDs.contains(repository.id)
-                case .reference(let reference): return referenceIDs.contains(reference.id)
-                }
-            }.count
-        }
-        let discoveryCount = candidates.reduce(0) { count, candidate in
-            if case .repository(let repository) = candidate, repository.discovery != nil {
-                return count + 1
+        var candidates: [SearchCandidate] = []
+        candidates.reserveCapacity(repositories.count + references.count)
+        var indices: [SearchResultFilter: [Int]] = [:]
+        for repository in repositories where !blockedIDs.contains(repository.contentKey) {
+            for source in sourcesByRepo[repository.id, default: []] {
+                indices[.source(source), default: []].append(candidates.count)
             }
-            return count
-        }
-        return CandidateSnapshot(
-            candidates: candidates,
-            repositoryIDsBySource: repositoryIDsBySource,
-            referenceIDsBySource: referenceIDsBySource,
-            countsBySource: countsBySource,
-            discoveryCount: discoveryCount
-        )
-    }
-
-    /// 普通来源只认基础搜索的贡献，避免发现链路内部的 GitHub 请求膨胀普通来源计数。
-    /// 对同仓库保留多来源身份，因此关键词与语义同时命中时，两种筛选都能看到它。
-    private func matchingCandidates(
-        _ filter: SearchResultFilter,
-        in snapshot: CandidateSnapshot
-    ) -> [SearchCandidate] {
-        switch filter {
-        case .source(let source):
-            let repositoryIDs = snapshot.repositoryIDsBySource[source] ?? []
-            let referenceIDs = snapshot.referenceIDsBySource[source] ?? []
-            return snapshot.candidates.filter { candidate in
-                switch candidate {
-                case .repository(let repository): return repositoryIDs.contains(repository.id)
-                case .reference(let reference): return referenceIDs.contains(reference.id)
-                }
+            if repository.discovery != nil {
+                indices[.discovery, default: []].append(candidates.count)
             }
-        case .discovery:
-            return snapshot.candidates.filter { candidate in
-                if case .repository(let repository) = candidate { return repository.discovery != nil }
-                return false
-            }
+            candidates.append(.repository(repository))
         }
+        for reference in references where !blockedIDs.contains(reference.contentKey) {
+            for source in sourcesByReference[reference.id, default: []] {
+                indices[.source(source), default: []].append(candidates.count)
+            }
+            candidates.append(.reference(reference))
+        }
+        return CandidateSnapshot(candidates: candidates, indicesByFilter: indices)
     }
 
     /// 与对应筛选列表一致的去重数，不受当前选择了哪个来源影响。
     /// 从候选快照按来源查表：底栏每个 chip 一次读取，不再各自重建候选。
     func resultCount(for source: SearchSource) -> Int {
-        currentCandidateSnapshot.countsBySource[source] ?? 0
+        currentCandidateSnapshot.indicesByFilter[.source(source)]?.count ?? 0
     }
 
     /// 空结果等待态只关心当前所选来源，不能被其他来源的在途请求遮成空白。
@@ -409,7 +379,7 @@ final class SearchCenterViewModel {
 
     /// 与实际展示列表同口径：只计去重后的发现仓库，不包含网页资料或 API 命中总数。
     var discoveryResultCount: Int {
-        currentCandidateSnapshot.discoveryCount
+        currentCandidateSnapshot.indicesByFilter[.discovery]?.count ?? 0
     }
 
     var hasDiscoveryFailures: Bool {

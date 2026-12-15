@@ -33,22 +33,29 @@ extension EnvironmentValues {
 }
 
 /// 中栏只做一次批量 SQL 查询。扩页时旧行保留已确认状态，服务或来源版本变化后立即失效。
-private struct LinuxDoSourceBadgesModifier: ViewModifier {
-    let ids: [Int64]
+private struct LinuxDoSourceBadgesModifier<Identity: Equatable>: ViewModifier {
+    let identity: Identity
+    let isEmpty: Bool
+    let repoIDs: () -> [Int64]
     @Environment(AppDependencies.self) private var dependencies
     @State private var result: LinuxDoBadgeResult?
 
+    private struct Request: Equatable {
+        let key: LinuxDoProvenanceKey
+        let identity: Identity
+    }
+
     func body(content: Content) -> some View {
         let store = dependencies.linuxDoStore
-        let key = ids.isEmpty ? nil : store.provenanceKey
-        let request = key.map { LinuxDoBadgeRequest(key: $0, ids: ids) }
+        let key = isEmpty ? nil : store.provenanceKey
+        let request = key.map { Request(key: $0, identity: identity) }
         content
             .environment(\.linuxDoVerifiedSourceIDs, key == result?.key ? result?.verified ?? [] : [])
             .task(id: request) {
                 guard let request else { return }
                 let previous = result?.key == request.key ? result : nil
                 let checked = previous?.checked ?? []
-                let missing = Set(request.ids).subtracting(checked)
+                let missing = Set(repoIDs()).subtracting(checked)
                 guard !missing.isEmpty else { return }
                 let verified = await store.verifiedIDs(Array(missing), key: request.key)
                 guard !Task.isCancelled, store.provenanceKey == request.key else { return }
@@ -60,7 +67,16 @@ private struct LinuxDoSourceBadgesModifier: ViewModifier {
 
 extension View {
     func linuxDoSourceBadges(for ids: [Int64]) -> some View {
-        modifier(LinuxDoSourceBadgesModifier(ids: ids))
+        linuxDoSourceBadges(identity: ids, isEmpty: ids.isEmpty) { ids }
+    }
+
+    /// 深分页用结构代次触发查询，仅在任务启动时投影 ID。
+    func linuxDoSourceBadges(
+        identity: some Equatable,
+        isEmpty: Bool,
+        repoIDs: @escaping () -> [Int64]
+    ) -> some View {
+        modifier(LinuxDoSourceBadgesModifier(identity: identity, isEmpty: isEmpty, repoIDs: repoIDs))
     }
 }
 

@@ -78,6 +78,10 @@ struct ReadmePrefetchModifier: ViewModifier {
                 hoverTask = nil
             }
         }
+        .onDisappear {
+            hoverTask?.cancel()
+            hoverTask = nil
+        }
     }
 }
 
@@ -90,10 +94,16 @@ extension View {
     ///   - debounceMs: hover → trigger 的延迟（毫秒），默认 500ms。一般不需要改。
     ///   - trigger: hover 满 debounce 后执行的业务 closure。调用方负责拼合
     ///     `ReadmeAPI.prefetch(...)` / `prefetchTrending(...)` 等。
+    @ViewBuilder
     func readmePrefetch(
+        enabled: Bool = true,
         debounceMs: UInt64 = 500,
         _ trigger: @escaping @Sendable () async -> Void
     ) -> some View {
-        modifier(ReadmePrefetchModifier(trigger: trigger, debounceMs: debounceMs))
+        if enabled {
+            modifier(ReadmePrefetchModifier(trigger: trigger, debounceMs: debounceMs))
+        } else {
+            self
+        }
     }
 }

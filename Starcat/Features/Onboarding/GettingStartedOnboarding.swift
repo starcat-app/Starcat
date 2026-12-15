@@ -169,6 +169,10 @@ struct GettingStartedAnchorPreferenceKey: PreferenceKey {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var repoSelectionGuideActive = false
+}
+
 extension View {
     func gettingStartedAnchor(_ id: GettingStartedAnchorID) -> some View {
         anchorPreference(key: GettingStartedAnchorPreferenceKey.self, value: .bounds) { [id: $0] }

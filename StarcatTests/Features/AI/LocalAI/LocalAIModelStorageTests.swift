@@ -154,6 +154,23 @@ struct LocalAIModelStorageTests {
         }
     }
 
+    @Test("推理目录仅解码目标模型，其他型号的损坏 manifest 不影响准入")
+    func resolvesOnlyRequestedModel() throws {
+        let root = tempRoot
+        LocalAIModelStorage.testRootOverride = root
+        defer {
+            LocalAIModelStorage.testRootOverride = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+        let embedding = LocalAIModelCatalog.embedding
+        let expected = try makeModelDirectory(
+            entry: embedding, revision: "ready", manifest: sampleManifest(embedding, revision: "ready")
+        )
+        let unrelated = try makeModelDirectory(entry: LocalAIModelCatalog.llm, revision: "broken", manifest: nil)
+        try Data("invalid".utf8).write(to: LocalAIModelStorage.manifestURL(in: unrelated))
+        #expect(LocalAIModelStorage.installedDirectoryURL(entryID: embedding.id) == expected)
+    }
+
     @Test("删除模型目录与残留 .part 清理")
     func deleteAndPartialCleanup() throws {
         let root = tempRoot
