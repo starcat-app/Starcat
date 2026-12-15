@@ -22,7 +22,7 @@ struct RAGConversationHistoryWindow: Equatable, Sendable {
     /// 点开另一个历史会话时必须重新收口为最新 2 轮；不能继承上一会话已经展开的窗口。
     mutating func reset(conversationID: UUID?, messages: [RAGStoredMessage]) {
         self.conversationID = conversationID
-        knownTurnCount = Self.turnStartIndices(in: messages).count
+        knownTurnCount = Self.turnCount(in: messages)
         visibleTurnCount = min(Self.initialVisibleTurnCount, knownTurnCount)
     }
 
@@ -37,7 +37,7 @@ struct RAGConversationHistoryWindow: Equatable, Sendable {
             return
         }
 
-        let turnCount = Self.turnStartIndices(in: messages).count
+        let turnCount = Self.turnCount(in: messages)
         if turnCount > knownTurnCount {
             visibleTurnCount += turnCount - knownTurnCount
         }
@@ -55,10 +55,7 @@ struct RAGConversationHistoryWindow: Equatable, Sendable {
         ).messages
     }
 
-    /// 同时返回可见切片与“是否还有更早消息”，让高频 `body` 只扫描一次轮次起点。
-    ///
-    /// 旧调用先取 `visibleMessages`，再由 `hasEarlierMessages` 内部重复取一次；长会话越大，
-    /// 每次布局的双重线性扫描越明显。保留两个兼容方法给测试和命令式调用，主界面走此入口。
+    /// 高频布局从尾部定位当前窗口，只查看可见轮次及上一轮的边界。
     func visiblePresentation(
         conversationID: UUID?,
         messages: [RAGStoredMessage]
@@ -101,7 +98,7 @@ struct RAGConversationHistoryWindow: Equatable, Sendable {
             conversationID: conversationID,
             messages: messages
         ).first?.id
-        let turnCount = Self.turnStartIndices(in: messages).count
+        let turnCount = Self.turnCount(in: messages)
         visibleTurnCount = min(turnCount, visibleTurnCount + Self.earlierTurnPageSize)
         knownTurnCount = turnCount
         return previousFirstID
@@ -134,16 +131,21 @@ struct RAGConversationHistoryWindow: Equatable, Sendable {
         in messages: [RAGStoredMessage],
         visibleTurnCount: Int
     ) -> Int {
-        let starts = turnStartIndices(in: messages)
-        guard !starts.isEmpty else { return messages.startIndex }
         // 缓存未命中的历史选择会先把 messages 清空，再异步安装 SQLite 结果。
-        // SwiftUI 可能在 onChange reset 之前先求值一次正文；此时窗口仍是 0，必须按
-        // 首屏 2 轮兜底，不能用 starts.count 作为数组下标。
-        let resolvedVisibleTurnCount = visibleTurnCount > 0
-            ? visibleTurnCount
-            : min(initialVisibleTurnCount, starts.count)
-        guard resolvedVisibleTurnCount < starts.count else { return messages.startIndex }
-        return starts[starts.count - resolvedVisibleTurnCount]
+        // SwiftUI 可能在 reset 前求值一次正文，零轮时沿用首屏 2 轮。
+        var remainingTurns = visibleTurnCount > 0 ? visibleTurnCount : initialVisibleTurnCount
+        var visibleStart = messages.startIndex
+        for index in messages.indices.reversed() where messages[index].role == .user {
+            if remainingTurns == 0 { return visibleStart }
+            remainingTurns -= 1
+            visibleStart = index
+        }
+        // 已覆盖全部用户轮次时同时保留旧历史中前置的非 user 消息。
+        return messages.startIndex
+    }
+
+    private static func turnCount(in messages: [RAGStoredMessage]) -> Int {
+        messages.reduce(0) { $0 + ($1.role == .user ? 1 : 0) }
     }
 
     private static func turnStartIndices(in messages: [RAGStoredMessage]) -> [Int] {

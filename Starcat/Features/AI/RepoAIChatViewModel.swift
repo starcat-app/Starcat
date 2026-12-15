@@ -209,6 +209,7 @@ final class RepoAIChatViewModel {
     /// 当前 repo 下的全部 session 概要（按 updatedAt 倒序）。供 popover 列表渲染。
     /// 由 `refreshSessions(repo:)` / saveSession 后自动刷新。
     private(set) var sessions: [ChatSessionSummary] = []
+    @ObservationIgnored private var sessionListGeneration: UInt64 = 0
 
     /// 是否正在发送（含等待首个 token + 流式中）。
     private(set) var isSending: Bool = false
@@ -435,7 +436,12 @@ final class RepoAIChatViewModel {
 
     /// 刷新列表 (popover 打开 / saveSession 之后)。
     func refreshSessions(repo: Repo) async {
-        sessions = (try? await historyStore.listSessionsAsync(owner: repo.localStorageAddress.owner, repo: repo.localStorageAddress.name)) ?? []
+        sessionListGeneration &+= 1
+        let generation = sessionListGeneration
+        let address = repo.localStorageAddress
+        let snapshot = (try? await historyStore.listSessionsAsync(owner: address.owner, repo: address.name)) ?? []
+        guard !Task.isCancelled, sessionListGeneration == generation else { return }
+        sessions = snapshot
     }
 
     /// 向前加载更早的消息。每次最多读取一个 chunk（20 条），并 prepend 到当前渲染窗口。
@@ -455,6 +461,7 @@ final class RepoAIChatViewModel {
             start: start,
             end: end
         )) ?? []
+        guard !Task.isCancelled, self.currentSessionId == currentSessionId, messageStartIndex == end else { return }
         guard !earlier.isEmpty else {
             messageStartIndex = 0
             return

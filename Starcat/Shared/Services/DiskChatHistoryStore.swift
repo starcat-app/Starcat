@@ -1137,16 +1137,16 @@ private final class SQLiteChatHistoryStorageBackend: ChatHistoryStorageBackend {
     func listSessions(owner: String, repo: String) throws -> [ChatSessionSummary] {
         guard let dbQueue else { return [] }
         return try dbQueue.read { db in
-            try ChatSessionSQLRow
-                .filter(Column("owner") == owner && Column("repo") == repo)
-                .order(Column("updated_at").desc)
-                .fetchAll(db)
-                .map(\.summary)
+            try Self.sessionSummaries(db: db, owner: owner, repo: repo)
         }
     }
 
+    /// 会话菜单常在回话收尾或切换窗口时刷新，将等待 SQLite 队列和解码留在后台。
     func listSessionsAsync(owner: String, repo: String) async throws -> [ChatSessionSummary] {
-        try listSessions(owner: owner, repo: repo)
+        guard let dbQueue else { return [] }
+        return try await dbQueue.read { db in
+            try Self.sessionSummaries(db: db, owner: owner, repo: repo)
+        }
     }
 
     func loadSession(owner: String, repo: String, sessionId: UUID) throws -> ChatSession? {
@@ -1161,7 +1161,7 @@ private final class SQLiteChatHistoryStorageBackend: ChatHistoryStorageBackend {
     }
 
     func loadSessionAsync(owner: String, repo: String, sessionId: UUID) async throws -> ChatSession? {
-        try loadSession(owner: owner, repo: repo, sessionId: sessionId)
+        try await loadSessionTailAsync(owner: owner, repo: repo, sessionId: sessionId, tailCount: .max)?.session
     }
 
     func loadSessionTailAsync(owner: String, repo: String, sessionId: UUID, tailCount: Int) async throws -> ChatSessionPage? {
@@ -1436,6 +1436,14 @@ private final class SQLiteChatHistoryStorageBackend: ChatHistoryStorageBackend {
             }
         }
         try migrator.migrate(writer)
+    }
+
+    nonisolated private static func sessionSummaries(db: Database, owner: String, repo: String) throws -> [ChatSessionSummary] {
+        try ChatSessionSQLRow
+            .filter(Column("owner") == owner && Column("repo") == repo)
+            .order(Column("updated_at").desc)
+            .fetchAll(db)
+            .map(\.summary)
     }
 
     nonisolated private static func sessionRow(db: Database, owner: String, repo: String, sessionId: UUID) throws -> ChatSessionSQLRow? {

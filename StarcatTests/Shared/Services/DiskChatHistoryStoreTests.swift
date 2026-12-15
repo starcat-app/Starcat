@@ -476,7 +476,7 @@ struct DiskChatHistoryStoreTests {
     // MARK: - SQLite 后端
 
     @Test("SQLite 后端：save/list/load 完整往返")
-    func sqliteSaveListLoadRoundTrip() throws {
+    func sqliteSaveListLoadRoundTrip() async throws {
         let (store, root) = try makeIsolatedSQLiteStore()
         defer { cleanup(root) }
 
@@ -491,6 +491,10 @@ struct DiskChatHistoryStoreTests {
 
         let loaded = try store.loadSession(owner: "octo", repo: "demo", sessionId: session.id)
         #expect(loaded?.messages.map(\.content) == ["msg-0", "msg-1", "msg-2", "msg-3", "msg-4"])
+        #expect(try await store.listSessionsAsync(owner: "octo", repo: "demo") == list)
+        let asyncLoaded = try await store.loadSessionAsync(owner: "octo", repo: "demo", sessionId: session.id)
+        #expect(asyncLoaded?.messages.map(\.content) == loaded?.messages.map(\.content))
+        #expect(try await store.loadSessionAsync(owner: "octo", repo: "another", sessionId: session.id) == nil)
         #expect(store.storageKind == .sqlite)
         #expect(store.totalBytes > 0)
     }
