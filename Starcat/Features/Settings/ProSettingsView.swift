@@ -224,12 +224,12 @@ struct ProSettingsTab: View {
                             }
                         }
 
-                        Text(settings.isProUser ? "settings.pro.subtitle.features" : "settings.pro.subtitle.preview")
+                        Text("settings.pro.entitlements.note")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
-                            .help(Text(settings.isProUser ? "settings.pro.subtitle.features" : "settings.pro.subtitle.preview"))
+                            .help(Text("settings.pro.entitlements.note"))
 
                         Label(LocalizedStringKey(settings.isProUser ? "settings.pro.status.active" : "settings.pro.status.free"),
                               systemImage: settings.isProUser ? "checkmark.seal.fill" : "lock.open")
@@ -574,33 +574,27 @@ struct ProSettingsTab: View {
             // 合并为一个原生 Form 行，避免系统为每项重复添加行内留白。
             VStack(alignment: .leading, spacing: 0) {
                 ProBenefitRow(
-                    titleKey: "settings.pro.entitlements.aiUnderstanding.title",
-                    detailKey: "settings.pro.entitlements.aiUnderstanding.summary",
-                    destination: benefitDocumentationURL("ai-features/overview")
+                    titleKey: "settings.pro.entitlements.cloudAI.title",
+                    detailKey: "settings.pro.entitlements.cloudAI.summary",
+                    destination: benefitDocumentationURL("subscribe/byok")
                 )
                 Divider()
                 ProBenefitRow(
-                    titleKey: "settings.pro.entitlements.batchOrganize.title",
-                    detailKey: "settings.pro.entitlements.batchOrganize.summary",
-                    destination: benefitDocumentationURL("ai-features/auto-tidy")
+                    titleKey: "settings.pro.entitlements.libraryLimits.title",
+                    detailKey: "settings.pro.entitlements.libraryLimits.summary",
+                    destination: planComparisonURL
                 )
                 Divider()
                 ProBenefitRow(
-                    titleKey: "settings.pro.entitlements.knowledgeQA.title",
-                    detailKey: "settings.pro.entitlements.knowledgeQA.summary",
-                    destination: benefitDocumentationURL("knowledge-base/rag-workspace")
+                    titleKey: "repoHealth.sheet.title",
+                    detailKey: "settings.pro.entitlements.repoHealth.summary",
+                    destination: benefitDocumentationURL("main-interface/repo-health")
                 )
                 Divider()
                 ProBenefitRow(
-                    titleKey: "settings.pro.entitlements.semanticSearch.title",
-                    detailKey: "settings.pro.entitlements.semanticSearch.summary",
-                    destination: benefitDocumentationURL("search/semantic-search")
-                )
-                Divider()
-                ProBenefitRow(
-                    titleKey: "settings.pro.entitlements.readmeTranslation.title",
-                    detailKey: "settings.pro.entitlements.readmeTranslation.summary",
-                    destination: benefitDocumentationURL("ai-features/readme-translation")
+                    titleKey: "settings.mcp.title",
+                    detailKey: "settings.mcp.introduction.description",
+                    destination: benefitDocumentationURL("settings/mcp")
                 )
             }
         } header: {
@@ -609,7 +603,7 @@ struct ProSettingsTab: View {
 
                 Spacer(minLength: 8)
 
-                Link(destination: AppWebsiteLinks.current.home) {
+                Link(destination: planComparisonURL) {
                     HStack(spacing: 4) {
                         Text("settings.pro.benefits.learnMore")
                             .lineLimit(1)
@@ -622,9 +616,18 @@ struct ProSettingsTab: View {
                 .focusEffectDisabled()
                 .help(Text("settings.pro.benefits.learnMore"))
             }
-        } footer: {
-            Text("settings.pro.entitlements.note")
         }
+    }
+
+    /// 按安装渠道查看定价和权益，避免商店版的购买帮助指向 Direct 结账。
+    private var planComparisonURL: URL {
+        let chinese = locale.identifier.hasPrefix("zh")
+        let website = AppWebsiteLinks.current.home
+        if isDirectBuild {
+            let path = chinese ? "/index-zh.html#pricing" : "/#pricing"
+            return URL(string: path, relativeTo: website)!.absoluteURL
+        }
+        return website.appendingPathComponent(chinese ? "plans-zh" : "plans")
     }
 
     /// 官方文档目前提供中、英两套路径，沿用其他指南入口的语言选择方式。
