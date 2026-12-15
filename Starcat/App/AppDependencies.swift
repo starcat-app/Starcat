@@ -954,12 +954,21 @@ final class AppDependencies {
 
     // MARK: - 初始化
 
-    /// 生产环境构造：使用真实 DatabaseManager + 根据 useMockOAuth 选择 OAuth Service。
-    ///
-    /// 数据库是 Starcat 的核心数据载体。初始化失败时不能继续构造半可用依赖树，
-    /// 否则后续 Repository 可能在错误路径上读写。这里向上抛出，由 `StarcatApp`
-    /// 展示受控启动失败页，并保留诊断包导出入口。
-    init() throws {
+    /// Preview 保留同步装配入口。正式启动在后台开库，再回到主线程装配服务。
+    convenience init() throws {
+        try self.init(database: Self.openStartupDatabase())
+    }
+
+    /// 测试宿主与正式启动共用库选择规则，测试只迁移内存库。
+    nonisolated static func openStartupDatabase() throws -> any DatabaseManaging {
+        if TestEnvironment.isRunning {
+            return try InMemoryDatabaseManager()
+        }
+        return try DatabaseManager(userId: nil)
+    }
+
+    /// 使用已完成迁移的库构造服务，避免依赖树读写未就绪的库。
+    init(database db: any DatabaseManaging) {
         // 启动期记录五个自建后端 API 的实际 baseURL（DEBUG 会标 `[DEV]`，方便确认
         // 当前到底打的是 fly.dev 生产端点还是 127.0.0.1 本地端点）。
         // 详见 `AppEndpoints.swift` 头注释里的"使用方式"。
@@ -968,18 +977,6 @@ final class AppDependencies {
         // 2026-06-12 多账号 DB 隔离：DatabaseManager 不再单例，启动期用 `userId: nil`
         // 走 `users/_anonymous` 占位 DB；AuthSession 在登录成功后通过 onUserSessionChanged
         // closure 触发 `database.reopen(userId:)` 切到该 user 的 DB。
-        let db: any DatabaseManaging
-        do {
-            // XCTest 会在运行夹具前构造 App；不要让测试 host 给本机匿名库执行正式迁移。
-            if TestEnvironment.isRunning {
-                db = try InMemoryDatabaseManager()
-            } else {
-                db = try DatabaseManager(userId: nil)
-            }
-        } catch {
-            // 统一交给 StarcatApp 顶层映射并记录一次 critical issue，避免同一启动失败双记。
-            throw error
-        }
         self.database = db
         let widgetCoordinator = WidgetRefreshCoordinator(database: db)
         self.widgetRefreshCoordinator = widgetCoordinator

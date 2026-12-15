@@ -85,17 +85,18 @@ private actor LaunchSplashRestoreGate {
 
 // MARK: - Container
 
-/// 冷启动 splash 容器：子内容立即可见（被 overlay 遮住），就绪后淡出 splash。
+/// 冷启动 splash 先显示；开库后以同一个 SwiftUI 容器挂载主内容并恢复登录。
 struct LaunchSplashContainer<Content: View>: View {
 
     @ViewBuilder private let content: () -> Content
+    private let dependencies: AppDependencies?
+    private let startupFailed: Bool
 
-    @Environment(AuthSession.self) private var authSession
-    @Environment(SyncManager.self) private var syncManager
     @Environment(\.starcatReduceMotion) private var reduceMotion
 
     /// 测试 host 直接跳过；正常冷启动从 true 开始，`.task` 结束后置 false。
     @State private var isSplashVisible = !TestEnvironment.isRunning
+    @State private var splashMountedAt: ContinuousClock.Instant?
     /// splash 时序是否已跑完（与 overlay 是否可见解耦，供 onboarding 单独监听）。
     @State private var splashSequenceFinished = TestEnvironment.isRunning
     /// splash 淡出后、首次安装时展示分步引导 overlay。
@@ -107,7 +108,9 @@ struct LaunchSplashContainer<Content: View>: View {
     /// splash 本身不透明，无需在底下再做 blur/scale，否则淡出时会露出错层顶栏。
     @State private var mainContentRevealProgress: Double = 1
 
-    init(@ViewBuilder content: @escaping () -> Content) {
+    init(dependencies: AppDependencies?, startupFailed: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.dependencies = dependencies
+        self.startupFailed = startupFailed
         self.content = content
     }
 
@@ -172,7 +175,12 @@ struct LaunchSplashContainer<Content: View>: View {
             reduceMotion ? nil : .easeOut(duration: LaunchSplashTiming.dismissAnimationSeconds),
             value: isSplashVisible
         )
-        .task {
+        .onAppear {
+            guard splashMountedAt == nil else { return }
+            splashMountedAt = .now
+            PerformanceTracer.shared.mark(.startupWindowMounted)
+        }
+        .task(id: dependencies != nil || startupFailed) {
             await runSplashSequenceIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: FirstRunOnboardingPreferences.debugReplayNotification)) { _ in
@@ -233,35 +241,47 @@ struct LaunchSplashContainer<Content: View>: View {
             splashSequenceFinished = true
             return
         }
+        guard let dependencies else {
+            if startupFailed { isSplashVisible = false }
+            return
+        }
 
         let isFirstLaunch = LaunchSplashPreferences.isFirstColdStart
         let minimumDisplay: Duration = {
             if reduceMotion { return LaunchSplashTiming.reduceMotionMinimum }
             return isFirstLaunch ? LaunchSplashTiming.firstLaunchMinimum : LaunchSplashTiming.standardMinimum
         }()
+        // 启动页挂载即开始计时，使磁盘准备与现有入场动画重叠。
+        let minimumDeadline = (splashMountedAt ?? .now).advanced(by: minimumDisplay)
         let shouldPromptImport = importController.shouldPromptOnLaunch()
 
         // 导入确认必须发生在 restore 之前，否则空 Direct 会先用空凭据走一遍登录恢复。
         if !shouldPromptImport {
             let restoreTask = Task { @MainActor in
-                await restoreSessionWithinSplashBudget()
+                await restoreSessionWithinSplashBudget(dependencies.authSession)
             }
-            try? await Task.sleep(for: minimumDisplay)
-            let didFinishRestore = await restoreTask.value
+            try? await ContinuousClock().sleep(until: minimumDeadline)
+            let didFinishRestore = await withTaskCancellationHandler {
+                await restoreTask.value
+            } onCancel: {
+                restoreTask.cancel()
+            }
 
             if !didFinishRestore {
                 AppLog.auth.warning("restore: splash budget exceeded; continuing startup without blocking UI")
             }
 
             if isFirstLaunch {
-                await waitForWarmContentIfNeeded()
+                await waitForWarmContentIfNeeded(authSession: dependencies.authSession, syncManager: dependencies.syncManager)
             }
         } else {
-            try? await Task.sleep(for: minimumDisplay)
+            try? await ContinuousClock().sleep(until: minimumDeadline)
         }
 
+        guard !Task.isCancelled else { return }
         LaunchSplashPreferences.markColdStartCompleted()
         isSplashVisible = false
+        PerformanceTracer.shared.mark(.startupSplashCompleted)
         splashSequenceFinished = true
         // 常规冷启动：主界面在 splash 下已是清晰最终布局，淡出 overlay 即可。
         // 首次引导会在 `presentFirstRunOnboardingIfNeeded` 里主动 obscureMainContent。
@@ -301,7 +321,9 @@ struct LaunchSplashContainer<Content: View>: View {
             curve: .easeInOut(duration: LaunchSplashTiming.mainContentRevealSeconds)
         )
         // 返回值「是否在预算内完成」只影响启动分支；这里无论快慢都继续首启引导。
-        _ = await restoreSessionWithinSplashBudget()
+        if let dependencies {
+            _ = await restoreSessionWithinSplashBudget(dependencies.authSession)
+        }
         await presentFirstRunOnboardingIfNeeded()
     }
 
@@ -310,7 +332,7 @@ struct LaunchSplashContainer<Content: View>: View {
     /// `AuthSession.restoreSessionIfAvailable()` 会访问 GitHub `/user` 校验 token，
     /// 网络层超时较长；如果这里直接 await，离线或 GitHub 慢响应时用户会长时间停在
     /// splash。启动页的职责是避免首屏闪烁，不应该承担完整网络恢复的等待成本。
-    private func restoreSessionWithinSplashBudget() async -> Bool {
+    private func restoreSessionWithinSplashBudget(_ authSession: AuthSession) async -> Bool {
         let gate = LaunchSplashRestoreGate()
         let restoreTask = Task { @MainActor in
             await authSession.restoreSessionIfAvailable()
@@ -375,10 +397,10 @@ struct LaunchSplashContainer<Content: View>: View {
     ///
     /// HomeView 在 splash overlay 下方已挂载：auth restore 完成后会触发 sync /
     /// Trending reload，这里轮询 `firstPageWrittenAt` 或 sync 终态，超时则强制淡出。
-    private func waitForWarmContentIfNeeded() async {
+    private func waitForWarmContentIfNeeded(authSession: AuthSession, syncManager: SyncManager) async {
         if authSession.state.isAuthenticated {
             let deadline = ContinuousClock.now + LaunchSplashTiming.firstLaunchDataWaitCap
-            while ContinuousClock.now < deadline {
+            while !Task.isCancelled, ContinuousClock.now < deadline {
                 if syncManager.firstPageWrittenAt != nil { return }
                 switch syncManager.state {
                 case .completed, .failed:

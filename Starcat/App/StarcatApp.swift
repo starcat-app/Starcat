@@ -5,8 +5,8 @@
 //  @main 入口。
 //
 //  启动期职责：
-//  1. 触发 DatabaseManager 单例初始化（含 Migration）
-//  2. 跑 KeychainManager 自检
+//  1. 后台执行凭据自检与匿名库初始化（含 Migration）
+//  2. 用现有启动页承接准备过程
 //  3. 构造 AppDependencies（API / OAuth / AuthSession / SyncManager）
 //  4. 尝试从 Keychain 恢复登录态
 //  5. 应用用户主题偏好（NSApp.appearance）
@@ -36,7 +36,7 @@ struct StarcatApp: App {
     /// 保持单个 adaptor，避免两个 NSApplicationDelegate 互相覆盖生命周期回调。
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
-    /// 应用级依赖容器，必须在 init 中创建并通过 environment 传给 ContentView。
+    /// 数据库就绪后发布依赖容器，通过 environment 传给 ContentView。
     ///
     /// 这里允许为 nil，是为了把数据库初始化失败这类启动期硬错误从 `fatalError`
     /// 改成受控失败页。依赖为空时不进入主界面，避免半初始化状态继续读写本地数据。
@@ -44,6 +44,7 @@ struct StarcatApp: App {
 
     /// 启动期核心依赖失败时给用户展示的友好错误。
     @State private var startupError: UserFacingError?
+    private let databasePreparation: Task<any DatabaseManaging, Error>
 
     /// 主窗口与 Settings Scene 共用的快捷键路由。
     /// Settings 成为 key window 后仍需操作主窗口最后一个有效仓库，不能依赖 scene-local FocusedValue。
@@ -66,36 +67,39 @@ struct StarcatApp: App {
     @State private var localeStore = LocaleStore.shared
 
     init() {
+        PerformanceTracer.shared.mark(.startupRequested)
         Self.bootstrap()
+        databasePreparation = Task.detached(priority: .userInitiated) {
+            Self.checkSecureStorage()
+            return try AppDependencies.openStartupDatabase()
+        }
+    }
 
-        // 注意：AppDependencies 是 @MainActor，App init 已在 main thread。
+    /// 同一次启动只准备一个数据库。关闭再打开窗口可以继续等待同一个结果。
+    private func finishStartup() async {
+        guard dependencies == nil, startupError == nil else { return }
+        let preparation = await databasePreparation.result
+        guard !Task.isCancelled, dependencies == nil, startupError == nil else { return }
         let startupDiagnostic = DiagnosticOperation(category: "startup", name: "appDependencies")
-        do {
-            let resolvedDependencies = try DiagnosticContext.$current.withValue(startupDiagnostic) {
-                try AppDependencies()
+        switch preparation {
+        case .success(let database):
+            let resolvedDependencies = DiagnosticContext.$current.withValue(startupDiagnostic) {
+                AppDependencies(database: database)
             }
             startupDiagnostic.finish()
-            _dependencies = State(initialValue: resolvedDependencies)
-            _startupError = State(initialValue: nil)
+            resolvedDependencies.mainWindowWorkspaceSession = mainWindowWorkspaceSession
+            AppDelegate.configure(dependencies: resolvedDependencies)
+            dependencies = resolvedDependencies
             CompanionServiceBootstrapper.startFromStoredConfiguration(dependencies: resolvedDependencies)
-        } catch {
-            let friendly = UserFacingError.map(error, operation: String.l10n("diagnostics.operation.startup"),
+            for url in AppDelegate.takeStartupURLs() {
+                handleIncomingURL(url)
+            }
+        case .failure(let error):
+            startupError = UserFacingError.map(error, operation: String.l10n("diagnostics.operation.startup"),
                 service: "Starcat", impact: .blocked, summary: .databaseUnavailable)
             startupDiagnostic.finish(.failed, error: error, impact: .blocked, summary: .databaseUnavailable)
-            _dependencies = State(initialValue: nil)
-            _startupError = State(initialValue: friendly)
+            AppDelegate.discardStartupRoutes()
         }
-
-        // ⚠️ 不要在这里调 `Self.applyAppearance(...)` / `NSApp.appearance = ...`！
-        // `NSApp` 是 implicitly unwrapped optional，`@main App.init()` 阶段
-        // `NSApplication.shared` 还没被初始化 (NSApp == nil)，访问 `NSApp.appearance`
-        // 会立即崩 "Unexpectedly found nil while implicitly unwrapping an Optional"。
-        // 2026-06-03 23:43 dong4j 截图验证。
-        //
-        // 主题应用走 ContentView 的 `.onAppear` + `.onChange` 路径 —— 那时候
-        // NSApp 已经初始化完成，访问 .appearance 安全。代价：冷启动 → 第一帧
-        // 之间几十 ms 窗口可能闪一下系统默认外观，再切到用户选择 —— 这是
-        // 可接受的权衡，不要为了消除这点闪烁再回到 init() 里调 NSApp。
     }
 
     /// 处理从 macOS URL handler 进来的 Starcat URL。
@@ -106,10 +110,7 @@ struct StarcatApp: App {
     /// 冷启动完成登录后仍可继续定位。
     private func handleIncomingURL(_ url: URL) {
         guard let dependencies else {
-            // OAuth callback 可能携带一次性 code，启动失败日志只记路由，不能输出完整 URL。
-            AppLog.auth.warning(
-                "StarcatApp.handleIncomingURL: dependencies not ready, ignoring scheme=\(url.scheme ?? "", privacy: .public) host=\(url.host ?? "", privacy: .public)"
-            )
+            AppDelegate.enqueueStartupURL(url)
             return
         }
         if let widgetRoute = WidgetAppDeepLink(url: url) {
@@ -153,21 +154,28 @@ struct StarcatApp: App {
 
     var body: some Scene {
         Window("Starcat", id: "main") {
-            windowRoot
-                .registerMainWindowOpenFallback()
-                // 2026-06-29：监听 AppDelegate 转发过来的 starcat://callback URL。
-                // NSAppleEventManager handler 会消费 kAEGetURL 事件 → .onOpenURL 收不到 →
-                // 必须在 AppDelegate handler 里通过 NotificationCenter 显式转发。
-                .onReceive(NotificationCenter.default.publisher(for: AppDelegate.incomingURLNotification)) { notification in
-                    if let url = notification.object as? URL {
-                        handleIncomingURL(url)
-                    }
-                }
-                // 兜底：如果未来 NSAppleEventManager handler 被移除或有其他 URL 来源，
-                // .onOpenURL 仍作为 secondary handler 继续工作。
-                .onOpenURL { url in
+            LaunchSplashContainer(dependencies: dependencies, startupFailed: startupError != nil) {
+                windowRoot
+            }
+            .frame(
+                minWidth: MainWindowFrameDefaults.contentMinSize.width,
+                minHeight: MainWindowFrameDefaults.contentMinSize.height
+            )
+            .mainWindowFrameAutosave()
+            .starcatAnimationOverride()
+            .environment(dependencies?.settings ?? AppSettings.shared)
+            .appLocaleEnvironment()
+            .task { await finishStartup() }
+            .registerMainWindowOpenFallback()
+            // NSAppleEventManager 消费 kAEGetURL，SwiftUI 由同一个路由入口接收转发和兜底事件。
+            .onReceive(NotificationCenter.default.publisher(for: AppDelegate.incomingURLNotification)) { notification in
+                if let url = notification.object as? URL {
                     handleIncomingURL(url)
                 }
+            }
+            .onOpenURL { url in
+                handleIncomingURL(url)
+            }
         }
         // macOS 15 的 AppKit state restoration 可能存在持久化记录，却没有真正恢复
         // 任何窗口。显式使用 `.presented`，保证这种情况下仍创建主窗口，避免只剩
@@ -244,12 +252,6 @@ struct StarcatApp: App {
     private var windowRoot: some View {
         if let dependencies {
             contentRoot(dependencies: dependencies)
-                // 2026-06-15:必须挂在所有 `.environment(...)` 之前(modifier 链
-                // 越靠前 = 子树端,SwiftUI 把 environment 注入按"链中靠后 = 父层"
-                // 解析)。AnimationOverrideModifier 内部 `@Environment(AppSettings)`
-                // 需要 settings 在它的 ancestor 链上,所以 settings env 必须挂在
-                // 这一行之后。详见 Shared/Components/AnimationOverrideModifier.swift。
-                .starcatAnimationOverride()
                 .environment(dependencies)
                 .environment(dependencies.authSession)
                 .environment(dependencies.syncManager)
@@ -282,16 +284,14 @@ struct StarcatApp: App {
                     dependencies.subscriptionManager.applyDebugProOverride(active: DebugFlags.debugProOverride)
                     #endif
                     StatusBarController.shared.configure(dependencies: dependencies)
-                    dependencies.mainWindowWorkspaceSession = mainWindowWorkspaceSession
-                    AppDelegate.configure(dependencies: dependencies)
                     MetricKitReporter.shared.start()
                     // Undo Star 历史记录后台清理调度器
                     dependencies.undoStarCleanupScheduler.start()
                     dependencies.telemetryManager.track(.appLaunched)
                 }
                 .animation(dependencies.settings.disableAnimations ? nil : .easeInOut(duration: 0.3), value: dependencies.settings.appearanceMode)
-        } else {
-            StartupFailureView(error: startupError ?? UserFacingError.map(DatabaseError.applicationSupportNotFound, operation: String.l10n("diagnostics.operation.startup"), service: "Starcat"))
+        } else if let startupError {
+            StartupFailureView(error: startupError)
         }
     }
 
@@ -318,8 +318,11 @@ struct StarcatApp: App {
                 // 让 Settings tab 与 scheduler 解耦但显式可见。
                 .environment(dependencies.autoTidyScheduler)
                 .animation(dependencies.settings.disableAnimations ? nil : .easeInOut(duration: 0.3), value: dependencies.settings.appearanceMode)
+        } else if let startupError {
+            StartupFailureView(error: startupError)
         } else {
-            StartupFailureView(error: startupError ?? UserFacingError.map(DatabaseError.applicationSupportNotFound, operation: String.l10n("diagnostics.operation.startup"), service: "Starcat"))
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -339,16 +342,14 @@ struct StarcatApp: App {
 
         // LaunchSplashContainer 必须在 `.id(localeStore...)` 外层，否则切语言会重播 splash。
         // Auth restore 时序已迁入 Container 的 `.task`，与最短展示时长并行等待。
-        LaunchSplashContainer {
-            ContentView()
-                .environment(\.locale, localeStore.selection.effectiveLocale)
-                .environment(\.starcatInterfaceScale, dependencies.settings.interfaceScale)
-                .id(localeStore.selection.rawValue)
-                // 系统翻译 Session 必须挂在存活的 SwiftUI 树上；零尺寸宿主不占布局。
-                .background {
-                    SystemTranslationSessionHost(broker: SystemTranslationSessionBroker.shared)
-                }
-        }
+        ContentView()
+            .environment(\.locale, localeStore.selection.effectiveLocale)
+            .environment(\.starcatInterfaceScale, dependencies.settings.interfaceScale)
+            .id(localeStore.selection.rawValue)
+            // 系统翻译 Session 必须挂在存活的 SwiftUI 树上；零尺寸宿主不占布局。
+            .background {
+                SystemTranslationSessionHost(broker: SystemTranslationSessionBroker.shared)
+            }
         .starcatMCPPairingApprovalPresenter(store: dependencies.mcpDeviceStore)
         .task {
             await updateController.checkAutomaticallyIfNeeded()
@@ -439,11 +440,10 @@ struct StarcatApp: App {
         // 但升级用户机器上的存量没有其它入口能回收。调度器内部会在测试 host no-op。
         StarcatMCPTLSLegacyCleanup.schedule()
 
-        // 2026-06-12 多账号 DB 隔离：DatabaseManager 不再是单例，由 AppDependencies init
-        // 内部 `try DatabaseManager(userId: nil)` 打开 `users/_anonymous` 占位 DB。
-        // 这里不再单独 bootstrap DB。AuthSession 在 restoreSession / signIn 成功后通过
-        // onUserSessionChanged closure 触发 `database.reopen(userId:)` 切到 user 目录。
+        AppLog.general.info("Starcat bootstrap complete")
+    }
 
+    nonisolated private static func checkSecureStorage() {
         // 测试期跳过 Keychain 自检：ad-hoc 签名 + ACL 不匹配会触发 GUI 授权弹窗，
         // 测试 host 主线程被对话框阻塞 → testmanagerd 永远连不上 App。
         // 详见 docs/4-工程进度/踩坑与故障记录/2026-05-30-Keychain-临时绕过方案.md
@@ -457,8 +457,6 @@ struct StarcatApp: App {
                 AppLog.keychain.error("Keychain self-check failed: \(error.localizedDescription, privacy: .public)")
             }
         }
-
-        AppLog.general.info("Starcat bootstrap complete")
     }
 }
 

@@ -16,4 +16,4 @@
 |---|---|---|---|---|
 | `main` | 本地及 `origin/main` | 稳定发布主线。 | `长期保留` | 按发布流程同步已验收的变更。 |
 | `dev` | 本地及 `origin/dev` | 日常开发与功能集成主线。 | `开发中` | 集成已验收功能，按发布流程同步 `main`。 |
-| `codex/repo-list-appkit` | 本地 worktree `~/.codex/worktrees/repo-list-appkit/Starcat` | 从 `dev` 的 `9816301f` 建立，实现 [PERF-02](docs/2-产品/需求讨论/v2.0.0-版本规划.md#repo-list-performance) 的 AppKit 表格和 SwiftUI 卡片接入。 | `开发中` | 10 个中栏入口同批验证，验收后合回 `dev`。 |
+| `codex/repo-list-appkit` | 本地 worktree `~/.codex/worktrees/repo-list-appkit/Starcat` | 从 `dev` 的 `9816301f` 建立，承载 [2.0.0 PERF-01 至 PERF-08](docs/2-产品/需求讨论/v2.0.0-版本规划.md#6-性能专项) 实施与验证。 | `开发中` | 按性能任务逐项提交，验收后合回 `dev`。 |
