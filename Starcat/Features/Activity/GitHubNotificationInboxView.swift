@@ -36,7 +36,7 @@ struct GitHubNotificationInboxView: View {
 
     @Binding var selectedItem: ActivityItem?
 
-    @State private var rows: [GitHubInboxTimelineRow] = []
+    @State private var presentation = GitHubNotificationTimelinePresentation()
     @State private var cursor: GitHubInboxTimelineCursor?
     @State private var hasMore = false
     @State private var isLoadingPage = false
@@ -51,7 +51,6 @@ struct GitHubNotificationInboxView: View {
     @State private var isShowingHistoryResyncConfirmation = false
     @State private var isQuickSearchExpanded = false
     @State private var quickSearchDraft = ""
-    @State private var quickSearchQuery = ""
 
     private var inbox: GitHubNotificationInboxService {
         dependencies.githubNotificationInboxService
@@ -60,14 +59,14 @@ struct GitHubNotificationInboxView: View {
     private var contentPhase: ContentPhase {
         ContentPhase(
             hasReadLocalPage: hasReadLocalFirstPage,
-            hasRows: !rows.isEmpty,
+            hasRows: presentation.loadedCount > 0,
             isLoading: !hasFinishedInitialLoad || isLoadingPage || inbox.isSyncing
         )
     }
 
-    /// 首次页面仍在加载时提交搜索，待行数或游标状态变化后需要自动重试补页。
-    private var quickSearchLoadIdentity: String {
-        "\(quickSearchQuery)|\(rows.count)|\(hasMore)"
+    /// 游标来自原始查询页。即使新页在搜索中不可见或都是已加载项，也要重新评估补页。
+    private var paginationIdentity: String {
+        "notification|\(pagingGeneration)|\(filter.identity)|\(presentation.query)|\(cursor?.occurredAt ?? "")|\(cursor?.id ?? "")"
     }
 
     var body: some View {
@@ -84,16 +83,28 @@ struct GitHubNotificationInboxView: View {
                 content
             }
         }
-        .task {
+        .task(id: dependencies.isChangingWorkspaceAccount) {
+            guard !dependencies.isChangingWorkspaceAccount else {
+                resetQuickSearch()
+                resetPaging()
+                hasReadLocalFirstPage = false
+                hasFinishedInitialLoad = false
+                selectedThreadId = nil
+                selectedItem = nil
+                return
+            }
             inbox.listFilter = filter
             await inbox.clearDemoThreads()
+            guard !Task.isCancelled else { return }
             if let user = authSession.state.user {
                 await inbox.backfillUserRepoActivity(userID: user.id, login: user.login)
             }
             await reloadFirstPage()
+            guard !Task.isCancelled else { return }
             consumePendingOpenIfNeeded()
             await inbox.sync()
             await reloadFirstPage()
+            guard !Task.isCancelled else { return }
             hasFinishedInitialLoad = true
             consumePendingOpenIfNeeded()
         }
@@ -113,18 +124,29 @@ struct GitHubNotificationInboxView: View {
                   let raw = note.userInfo?["libraryState"] as? String else { return }
             if filter.libraryState != .all {
                 // 入库条件激活后，变化会改变成员资格；保留已加载的页容量，避免选中项无故丢失。
-                let loadedLimit = max(rows.count, GitHubNotificationMapper.timelinePageSize)
+                let loadedLimit = max(presentation.loadedCount, GitHubNotificationMapper.timelinePageSize)
                 Task { await reloadFirstPage(limit: loadedLimit) }
                 return
             }
-            rows = GitHubNotificationTimelineLibraryState.apply(
-                rows: rows,
-                repoId: repoId,
-                state: LibraryState.parse(raw)
-            )
+            presentation.updateLibraryState(repoID: repoId, state: LibraryState.parse(raw))
         }
-        .task(id: quickSearchLoadIdentity) {
-            await loadUntilSearchMatchIfNeeded()
+        .onReceive(
+            NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+                .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
+        ) { _ in
+            Task { await reloadFirstPage() }
+        }
+        .onChange(of: locale) { _, _ in
+            Task { await reloadFirstPage() }
+        }
+        .automaticListPaginationFill(
+            visibleItemCount: presentation.visibleCount,
+            loadedItemCount: presentation.loadedCount,
+            hasMore: hasMore && !presentation.query.isEmpty,
+            isLoading: isLoadingPage,
+            identity: paginationIdentity
+        ) {
+            await loadNextPageIfNeeded()
         }
         // dwell 活在 InboxService 上。中栏 SwiftUI 重建 / 切走时不要 cancelAllDwells，
         // 否则 pending 会被恢复成未读，点开看过的条目会反复亮蓝点。
@@ -169,24 +191,20 @@ struct GitHubNotificationInboxView: View {
         QuickSearchToolbarContent(
             isExpanded: $isQuickSearchExpanded,
             draft: $quickSearchDraft,
-            committedQuery: quickSearchQuery,
+            committedQuery: presentation.query,
             placeholder: "list.quickSearch.activityPlaceholder",
             onSubmit: { query in
-                let normalizedQuery = QuickSearchTextMatcher.normalized(query)
-                quickSearchQuery = normalizedQuery
-                quickSearchDraft = normalizedQuery
+                presentation.setQuery(query)
+                quickSearchDraft = presentation.query
             },
-            onClear: { quickSearchQuery = "" }
+            onClear: { presentation.setQuery("") }
         ) {
             GitHubNotificationFilterMenu(selection: $filter, locale: locale)
                 .onChange(of: filter) { _, newValue in
                     resetQuickSearch()
                     inbox.listFilter = newValue
                     // onChange 到 Task 开始之间也可能返回旧请求，立即使其过期。
-                    pagingGeneration += 1
-                    rows = []
-                    cursor = nil
-                    hasMore = false
+                    resetPaging()
                     isLoadingPage = true
                     Task { await reloadFirstPage() }
                 }
@@ -266,9 +284,7 @@ struct GitHubNotificationInboxView: View {
 
     @ViewBuilder
     private var content: some View {
-        // 同一次列表更新只计算一次搜索快照。懒加载行不能为分页数量再次扫描整张时间线。
-        let visibleRows = visibleRows
-        if rows.isEmpty {
+        if presentation.loadedCount == 0 {
             if inbox.missingScope {
                 missingScopeEmpty
             } else if filter.isActive {
@@ -276,107 +292,58 @@ struct GitHubNotificationInboxView: View {
             } else {
                 emptyState
             }
-        } else if visibleRows.isEmpty {
+        } else if presentation.visibleCount == 0 {
             searchEmptyState
         } else {
-            timeline(visibleRows)
+            timeline
         }
     }
 
-    /// 通知服务按游标分页；先过滤已加载行，并在当前页无命中时继续补页，直到命中或耗尽。
-    private var visibleRows: [GitHubInboxTimelineRow] {
-        QuickSearchTextMatcher.filter(rows, query: quickSearchQuery) { row in
-            let display = timelineDisplay(for: row)
-            return [
-                display.actorLogin,
-                display.headline,
-                display.fullName,
-                display.snippet,
-                display.subjectType,
-                display.language
-            ]
-        }
-    }
-
-    private func groupedRows(_ visibleRows: [GitHubInboxTimelineRow]) -> [(GitHubNotificationDayGroup, [GitHubInboxTimelineRow])] {
-        let calendar = Calendar.current
-        let now = Date()
-        var buckets: [GitHubNotificationDayGroup: [GitHubInboxTimelineRow]] = [:]
-        for row in visibleRows {
-            let date = GitHubNotificationMapper.parseDate(row.occurredAt) ?? now
-            let group = GitHubNotificationMapper.dayGroup(for: date, now: now, calendar: calendar)
-            buckets[group, default: []].append(row)
-        }
-        return GitHubNotificationDayGroup.allCases.compactMap { group in
-            guard let grouped = buckets[group], !grouped.isEmpty else { return nil }
-            return (group, grouped)
-        }
-    }
-
-    /// 不用 `List` + `.inset`：macOS 会把每一行画成带圆角和间隙的浮卡，
-    /// 和方案里的 Mail 密度时间线相反。ScrollView 才能铺满选中、接上左侧轴线。
-    private func timeline(_ visibleRows: [GitHubInboxTimelineRow]) -> some View {
-        let entries = timelineEntries(for: visibleRows)
-        let visibleRowCount = visibleRows.count
+    /// 日期标题保持稳定身份，行索引跨组累加，以连续呈现轴线与斑马纹并驱动分页。
+    private var timeline: some View {
+        let sections = presentation.sections
+        let visibleRowCount = presentation.visibleCount
+        let loadedRowCount = presentation.loadedCount
+        let identity = paginationIdentity
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(entries.enumerated()), id: \.element.id) { _, entry in
-                    switch entry {
-                    case .header(let group, let isFirst):
-                        GitHubNotificationTimelineHeader(
-                            titleKey: group.titleKey,
-                            isFirst: isFirst
-                        )
-                    case .row(let row, let rowIndex, let isFirst, let isLast):
-                        GitHubNotificationTimelineRow(
-                            display: timelineDisplay(for: row),
-                            isSelected: selectedThreadId == row.id,
-                            rowIndex: rowIndex,
-                            selectionNamespace: selectionSpace,
-                            isFirstInTimeline: isFirst,
-                            isLastInTimeline: isLast,
-                            onSelect: {
-                                Task { await select(row) }
+                ForEach(sections) { section in
+                    Section {
+                        ForEach(section.rows) { row in
+                            let rowIndex = section.firstRowIndex + row.indexInSection
+                            GitHubNotificationTimelineRow(
+                                display: row.display,
+                                libraryState: presentation.libraryState(for: row.display.source),
+                                isSelected: selectedThreadId == row.id,
+                                rowIndex: rowIndex,
+                                selectionNamespace: selectionSpace,
+                                isFirstInTimeline: false,
+                                isLastInTimeline: rowIndex == visibleRowCount - 1,
+                                onSelect: {
+                                    Task { await select(row.display.source) }
+                                }
+                            )
+                            .automaticListPagination(
+                                appearingIndex: rowIndex,
+                                visibleItemCount: visibleRowCount,
+                                loadedItemCount: loadedRowCount,
+                                hasMore: hasMore,
+                                isLoading: isLoadingPage,
+                                identity: identity
+                            ) {
+                                await loadNextPageIfNeeded()
                             }
-                        )
-                        .automaticListPagination(
-                            appearingIndex: rowIndex,
-                            visibleItemCount: visibleRowCount,
-                            loadedItemCount: visibleRowCount,
-                            hasMore: hasMore,
-                            isLoading: isLoadingPage,
-                            identity: "notification-\(filter.identity)-\(pagingGeneration)"
-                        ) {
-                            await loadNextPageIfNeeded()
                         }
+                    } header: {
+                        GitHubNotificationTimelineHeader(
+                            titleKey: section.id.titleKey,
+                            isFirst: section.firstRowIndex == 0
+                        )
                     }
                 }
             }
             .padding(.bottom, 12)
         }
-    }
-
-    /// 整条时间线（含分组标题）共用一根轴线，避免「一组只有一条」时上下线段都被裁掉。
-    private func timelineEntries(for visibleRows: [GitHubInboxTimelineRow]) -> [GitHubNotificationTimelineEntry] {
-        let groups = groupedRows(visibleRows)
-        var entries: [GitHubNotificationTimelineEntry] = []
-        var timelineRowIndex = 0
-        for (groupIndex, (group, grouped)) in groups.enumerated() {
-            entries.append(.header(group, isFirst: groupIndex == 0))
-            for (groupRowIndex, row) in grouped.enumerated() {
-                let isLast = groupIndex == groups.count - 1 && groupRowIndex == grouped.count - 1
-                entries.append(
-                    .row(
-                        row,
-                        rowIndex: timelineRowIndex,
-                        isFirst: false,
-                        isLast: isLast
-                    )
-                )
-                timelineRowIndex += 1
-            }
-        }
-        return entries
     }
 
     private var emptyState: some View {
@@ -432,28 +399,34 @@ struct GitHubNotificationInboxView: View {
     }
 
     private func reloadFirstPage(limit: Int? = nil) async {
+        guard !dependencies.isChangingWorkspaceAccount, !Task.isCancelled else { return }
         // 首页重载代表列表上下文已变化。递增 generation，让仍在等待的旧分页结果自动失效，
         // 避免切换筛选或同步刷新时把上一份列表的下一页追加到新列表。
         pagingGeneration += 1
         let requestedGeneration = pagingGeneration
         let requestedFilter = filter
-        // 同条件同步保留已加载窗口。显式筛选会先清空 rows，因此仍从一页开始。
-        let requestedLimit = limit ?? max(rows.count, GitHubNotificationMapper.timelinePageSize)
+        let requestedScope = dependencies.databaseScopeRevision
+        // 同条件同步保留已浏览窗口。显式筛选会先清空展示快照，因此仍从一页开始。
+        let requestedLimit = limit ?? max(presentation.loadedCount, GitHubNotificationMapper.timelinePageSize)
         isLoadingPage = true
         defer {
             if requestedGeneration == pagingGeneration {
                 isLoadingPage = false
             }
         }
-        let page = await inbox.fetchTimelinePage(cursor: nil, filter: requestedFilter, limit: requestedLimit)
+        let page = await preparePage(cursor: nil, filter: requestedFilter, limit: requestedLimit)
         let fetchedAt = await inbox.lastFetchedAt()
-        guard !Task.isCancelled, requestedGeneration == pagingGeneration, requestedFilter == filter else { return }
-        rows = page.rows
-        hasMore = page.hasMore
-        cursor = page.rows.last?.cursor
+        guard isCurrentScope(requestedScope), requestedGeneration == pagingGeneration,
+              requestedFilter == filter else { return }
+        let replaced = PerformanceTracer.shared.trace(.activityTimelinePublishPage) {
+            let rows = presentation.replace(with: page.rows)
+            hasMore = page.hasMore && page.cursor != nil
+            cursor = page.cursor
+            return rows
+        }
         lastFetchedAt = fetchedAt
         hasReadLocalFirstPage = true
-        Task { await inbox.prefetchMissingIssueStates(from: page.rows) }
+        Task { await inbox.prefetchMissingIssueStates(from: replaced) }
         // 状态筛选必须先出本地结果。补缺放到后台，且同一会话只启动一轮。
         if requestedFilter.issueState.issueStateFilter != nil {
             Task { await inbox.startMissingIssueStateBackfillIfNeeded() }
@@ -462,13 +435,12 @@ struct GitHubNotificationInboxView: View {
             consumePendingOpenIfNeeded()
             return
         }
-        if let selectedThreadId,
-           let row = rows.first(where: { $0.id == selectedThreadId }) {
+        if let selectedThreadId, let row = presentation.row(id: selectedThreadId) {
             let item = await makeItem(from: row)
-            guard !Task.isCancelled, requestedGeneration == pagingGeneration,
+            guard isCurrentScope(requestedScope), requestedGeneration == pagingGeneration,
                   self.selectedThreadId == selectedThreadId else { return }
             selectedItem = item
-        } else if selectedThreadId != nil, !rows.contains(where: { $0.id == selectedThreadId }) {
+        } else if selectedThreadId != nil {
             selectedThreadId = nil
             selectedItem = nil
         }
@@ -476,17 +448,19 @@ struct GitHubNotificationInboxView: View {
 
     /// 接近底部时预取下一页。重复 onAppear 由 `isLoadingPage` 挡住。
     private func loadNextPageIfNeeded() async {
-        guard hasMore, !isLoadingPage, let cursor else { return }
+        guard !dependencies.isChangingWorkspaceAccount, !Task.isCancelled,
+              hasMore, !isLoadingPage, let cursor else { return }
         let requestedGeneration = pagingGeneration
         let requestedFilter = filter
+        let requestedScope = dependencies.databaseScopeRevision
         isLoadingPage = true
         defer {
             if requestedGeneration == pagingGeneration {
                 isLoadingPage = false
             }
         }
-        let page = await inbox.fetchTimelinePage(cursor: cursor, filter: requestedFilter)
-        guard GitHubNotificationTimelinePaging.isCurrentPageRequest(
+        let page = await preparePage(cursor: cursor, filter: requestedFilter)
+        guard isCurrentScope(requestedScope), GitHubNotificationTimelinePaging.isCurrentPageRequest(
             requestedGeneration: requestedGeneration,
             currentGeneration: pagingGeneration,
             requestedFilter: requestedFilter,
@@ -494,38 +468,58 @@ struct GitHubNotificationInboxView: View {
             requestedCursor: cursor,
             currentCursor: self.cursor
         ) else { return }
-        let existing = Set(rows.map(\.id))
-        let appended = page.rows.filter { !existing.contains($0.id) }
-        rows.append(contentsOf: appended)
-        hasMore = page.hasMore
-        Task { await inbox.prefetchMissingIssueStates(from: appended) }
-        if let last = page.rows.last {
-            self.cursor = last.cursor
+        let appended = PerformanceTracer.shared.trace(.activityTimelinePublishPage) {
+            let rows = presentation.append(page.rows)
+            // 去重或搜索隐藏了当前页时，按底层游标照常推进。
+            hasMore = page.hasMore && page.cursor != nil && page.cursor != cursor
+            self.cursor = page.cursor ?? cursor
+            return rows
         }
+        Task { await inbox.prefetchMissingIssueStates(from: appended) }
     }
 
-    /// 搜索词在当前游标页无命中时自动补页，否则列表没有可见行触发滚动预取。
-    private func loadUntilSearchMatchIfNeeded() async {
-        guard !quickSearchQuery.isEmpty else { return }
-        while visibleRows.isEmpty, hasMore, !Task.isCancelled {
-            let previousCount = rows.count
-            await loadNextPageIfNeeded()
-            // 若另一个首页/分页请求仍在执行，本轮没有推进游标；直接退出，避免空转占用主线程。
-            guard rows.count > previousCount else { return }
-        }
+    /// 读库、后台准备和主线程发布分别记区间，定位分页边界的等待与滚动卡顿。
+    private func preparePage(
+        cursor: GitHubInboxTimelineCursor?,
+        filter: GitHubNotificationFilter,
+        limit: Int = GitHubNotificationMapper.timelinePageSize
+    ) async -> (rows: [GitHubNotificationTimelineDisplay], cursor: GitHubInboxTimelineCursor?, hasMore: Bool) {
+        let requestedLocale = locale
+        let userLogin = authSession.state.user?.login
+        let tracer = PerformanceTracer.shared
+        let read = tracer.begin(.activityTimelineReadPage)
+        let page = await inbox.fetchTimelinePage(cursor: cursor, filter: filter, limit: limit)
+        tracer.end(read)
+        let prepare = tracer.begin(.activityTimelinePreparePage)
+        let rows = await GitHubNotificationTimelineDisplay.prepare(page.rows, locale: requestedLocale, userLogin: userLogin)
+        tracer.end(prepare)
+        return (rows, page.rows.last?.cursor, page.hasMore)
+    }
+
+    private func isCurrentScope(_ requestedScope: UInt64) -> Bool {
+        !Task.isCancelled && !dependencies.isChangingWorkspaceAccount
+            && requestedScope == dependencies.databaseScopeRevision
+    }
+
+    private func resetPaging() {
+        pagingGeneration += 1
+        presentation.replace(with: [])
+        cursor = nil
+        hasMore = false
+        isLoadingPage = false
     }
 
     private func resetQuickSearch() {
         isQuickSearchExpanded = false
         quickSearchDraft = ""
-        quickSearchQuery = ""
+        presentation.setQuery("")
     }
 
     private func consumePendingOpenIfNeeded() {
         guard let threadId = inbox.pendingOpenThreadId else { return }
         inbox.pendingOpenThreadId = nil
         Task {
-            if let row = rows.first(where: { $0.id == threadId }) {
+            if let row = presentation.row(id: threadId) {
                 await select(row)
                 return
             }
@@ -646,87 +640,9 @@ struct GitHubNotificationInboxView: View {
             userRepoActivity: ActivityUserRepoActivityPayload(kind: item.record.kind)
         )
     }
-
-    private func timelineDisplay(for row: GitHubInboxTimelineRow) -> GitHubNotificationTimelineDisplay {
-        switch row {
-        case .notification(let record, let language):
-            return GitHubNotificationTimelineDisplay(
-                id: record.id,
-                occurredAt: record.updatedAt,
-                unread: record.unread,
-                actorLogin: GitHubNotificationMapper.eventActor(for: record) ?? record.actorLogin ?? "",
-                headline: GitHubNotificationMapper.eventHeadline(for: record, locale: locale),
-                chip: GitHubNotificationMapper.subjectChip(for: record),
-                fullName: record.repositoryFullName,
-                repositoryAvatarURL: row.repositoryAvatarURL,
-                snippet: GitHubNotificationMapper.listSnippet(record.excerpt),
-                subjectType: record.subjectType,
-                subjectNumber: record.subjectNumber,
-                language: language,
-                issueState: inbox.resolvedIssueState(
-                    threadId: record.id,
-                    persisted: record.issueState
-                ),
-                libraryState: nil
-            )
-        case .activity(let item):
-            let login = authSession.state.user?.login
-                ?? item.ownerLogin
-                ?? ""
-            return GitHubNotificationTimelineDisplay(
-                id: item.record.id,
-                occurredAt: item.record.occurredAt,
-                unread: false,
-                actorLogin: login,
-                headline: GitHubNotificationMapper.userRepoActivityHeadline(
-                    kind: item.record.kind,
-                    locale: locale
-                ),
-                chip: GitHubNotificationMapper.userRepoActivityChip(kind: item.record.kind),
-                fullName: item.record.fullName,
-                repositoryAvatarURL: row.repositoryAvatarURL,
-                snippet: item.snippet,
-                subjectType: "",
-                subjectNumber: nil,
-                language: item.language,
-                issueState: nil,
-                libraryState: item.libraryState
-            )
-        }
-    }
 }
 
-/// 时间线条目：分组标题与通知行共用一根轴线。
-private enum GitHubNotificationTimelineEntry: Identifiable {
-    case header(GitHubNotificationDayGroup, isFirst: Bool)
-    case row(GitHubInboxTimelineRow, rowIndex: Int, isFirst: Bool, isLast: Bool)
-
-    var id: String {
-        switch self {
-        case .header(let group, _):
-            return "header-\(group.rawValue)"
-        case .row(let row, _, _, _):
-            return row.id
-        }
-    }
-}
-
-private struct GitHubNotificationTimelineDisplay: Equatable {
-    let id: String
-    let occurredAt: String
-    let unread: Bool
-    let actorLogin: String
-    let headline: String
-    let chip: GitHubNotificationChip
-    let fullName: String
-    let repositoryAvatarURL: String?
-    let snippet: String?
-    let subjectType: String
-    let subjectNumber: Int?
-    let language: String?
-    let issueState: String?
-    let libraryState: LibraryState?
-
+private extension GitHubNotificationTimelineDisplay {
     /// 选中条 / 轴点：有语言走 GitHub 语言色，否则通知分类蓝。
     var accentColor: Color {
         if let language, !language.isEmpty {
@@ -767,35 +683,6 @@ enum GitHubNotificationTimelinePaging {
         requestedGeneration == currentGeneration
             && requestedFilter == currentFilter
             && requestedCursor == currentCursor
-    }
-}
-
-/// 时间线听 `.repoLibraryStateDidChange` 时只改账本行徽章。
-///
-/// 为什么不重拉首页：徽章来自 hydrate 时的 `libraryState`，行 id / 排序 / 分页都没变。
-/// `reloadFirstPage` 会把已加载页换成前 40 条，选中项不在首页就清空右栏。
-enum GitHubNotificationTimelineLibraryState {
-    static func apply(
-        rows: [GitHubInboxTimelineRow],
-        repoId: Int64,
-        state: LibraryState
-    ) -> [GitHubInboxTimelineRow] {
-        rows.map { row in
-            guard case .activity(let item) = row, item.record.repoId == repoId else {
-                return row
-            }
-            guard item.libraryState != state else { return row }
-            return .activity(
-                UserRepoActivityListItem(
-                    record: item.record,
-                    snippet: item.snippet,
-                    ownerLogin: item.ownerLogin,
-                    ownerAvatar: item.ownerAvatar,
-                    language: item.language,
-                    libraryState: state
-                )
-            )
-        }
     }
 }
 
@@ -1010,28 +897,30 @@ private struct GitHubNotificationTimelineHeader: View {
 /// 选中跟 repo 卡片同一套语言色浅底 / 描边 / 左侧 3pt 竖条；不整行拉满，也不挪时间轴。
 private struct GitHubNotificationTimelineRow: View {
     let display: GitHubNotificationTimelineDisplay
+    let libraryState: LibraryState?
     let isSelected: Bool
     let rowIndex: Int
     let selectionNamespace: Namespace.ID
     let isFirstInTimeline: Bool
     let isLastInTimeline: Bool
     let onSelect: () -> Void
+    @Environment(AppDependencies.self) private var dependencies
     @Environment(\.locale) private var locale
 
     var body: some View {
         Button(action: onSelect) {
             HStack(alignment: .top, spacing: GitHubNotificationTimelineMetrics.stampSpacing) {
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(verbatim: stamp)
+                    Text(verbatim: display.stamp)
                         .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(.secondary)
-                    if let issueState = display.issueState {
+                    if let issueState {
                         GitHubNotificationIssueStateBadge(
                             state: issueState,
                             isPullRequest: display.subjectType == "PullRequest",
                             style: .stamp
                         )
-                    } else if let libraryState = display.libraryState {
+                    } else if let libraryState {
                         GitHubNotificationLibraryStateBadge(state: libraryState)
                     }
                 }
@@ -1149,17 +1038,15 @@ private struct GitHubNotificationTimelineRow: View {
         }
     }
 
-    private var updatedAt: Date? {
-        GitHubNotificationMapper.parseDate(display.occurredAt)
-    }
-
-    private var stamp: String {
-        guard let date = updatedAt else { return "--:--" }
-        return GitHubNotificationMapper.timelineStamp(date: date, locale: locale)
+    private var issueState: String? {
+        guard case .notification(let record, _) = display.source else { return nil }
+        return dependencies.githubNotificationInboxService.resolvedIssueState(
+            threadId: record.id, persisted: record.issueState
+        )
     }
 
     private var caption: String {
-        let relative = updatedAt.map { RelativeTimeText.pastEvent($0, locale: locale) } ?? ""
+        let relative = display.date.map { RelativeTimeText.pastEvent($0, locale: locale) } ?? ""
         return GitHubNotificationMapper.timelineCaption(
             fullName: display.fullName,
             subjectType: display.subjectType,

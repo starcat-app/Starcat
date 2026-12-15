@@ -18,5 +18,6 @@
 | `dev` | 本地 worktree `~/.codex/worktrees/repo-list-appkit/Starcat` 及 `origin/dev` | 日常开发与功能集成主线。 | `开发中` | 集成已验收功能，按发布流程同步 `main`。 |
 | `feature/2.0.0` | 本地，Starcat 主仓原工作目录 | 自 `dev@80d43376dd` 启动，承载 2.0.0 迭代。 | `开发中` | 版本验收后合回 `dev`。 |
 | `codex/repo-list-appkit` | 本地分支 | 从 `dev` 的 `9816301f` 建立，承载 [2.0.0 性能专项](docs/2-产品/需求讨论/v2.0.0-版本规划.md#6-性能专项)。PERF-09～17 以 `013e1ffc` 为对照基线。 | `已合并` | 本期代码已合入本地 `dev`；实机对照与半跳目标按[专项 Checklist](docs/4-工程进度/2.0.0-全客户端性能优化Checklist.md)继续验收。 |
+| `codex/activity-timeline-pagination` | 本地 worktree `~/.codex/worktrees/activity-timeline-pagination/Starcat` | 从 `dev@cc952274` 建立，优化活动时间线中栏续页与深滚。 | `待审查` | 定向测试、双渠道构建与 PERF-18 实机验收通过，待合回 `dev`。 |
 | `codex/user-feedback` | 本地 worktree `~/.codex/worktrees/user-feedback/Starcat` | 讨论状态面板反馈入口、应用内反馈和开发者收件箱。 | `待审查` | 方案获准后实施，验收后合回 `dev`。 |
 | `dong4j/v200-annual-report-pen` | 本地 worktree `~/orca/workspaces/Starcat/v200-annual-report-pen` | 2.0.0 年度报告原型专项。 | `待审查` | 按年度报告专项继续处理。 |

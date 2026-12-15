@@ -129,7 +129,12 @@ enum GitHubNotificationMapper {
     /// 列表主行：原型是「谁对你做了什么」，不是 GitHub subject.title。
     /// Catalog 本轮不能安全追加 key，文案按 locale 在这里分流。
     static func eventHeadline(for record: GitHubNotificationThreadRecord, locale: Locale) -> String {
-        let someone = eventActor(for: record) ?? copy(locale, zh: "有人", en: "Someone")
+        eventHeadline(for: record, actor: eventActor(for: record), locale: locale)
+    }
+
+    /// 已解析评论作者的调用方复用同一结果，避免为头像和标题各解码一次评论。
+    static func eventHeadline(for record: GitHubNotificationThreadRecord, actor: String?, locale: Locale) -> String {
+        let someone = actor ?? copy(locale, zh: "有人", en: "Someone")
         switch chip(for: record) {
         case .mention:
             if record.subjectType == "PullRequest" {
@@ -431,11 +436,15 @@ enum GitHubNotificationMapper {
     }
 
     static func clockLabel(date: Date, locale: Locale) -> String {
+        timelineClockFormatter(locale: locale, timeZone: .current).string(from: date)
+    }
+
+    static func timelineClockFormatter(locale: Locale, timeZone: TimeZone) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = locale
-        formatter.timeZone = TimeZone.current
+        formatter.timeZone = timeZone
         formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
+        return formatter
     }
 
     /// 时间线左侧只留 `HH:mm`。日期交给分组标题（今天 / 昨天 / 本周），不要再写年月日。
