@@ -173,11 +173,11 @@ actor ReadmeAttachmentImageCache {
         guard let remote = ReadmeAttachmentImageURL.remoteURL(for: source) else { throw URLError(.unsupportedURL) }
         let identity = source.host == "attachment" ? remote.lastPathComponent : remote.absoluteString
         let key = "\(accountID.map(String.init) ?? "_anonymous")/\(identity)"
+        if let pending = inflight[key] { return try await pending.task.value }
         if let data = try? storage().value(forKey: key, extendingExpiration: .none),
            let image = try? PropertyListDecoder().decode(ReadmeAttachmentImage.self, from: data) {
             return image
         }
-        if let pending = inflight[key] { return try await pending.task.value }
         let id = UUID()
         let currentGeneration = generation
         let task = Task { try await fetchAndStore(remote, key: key, generation: currentGeneration) }
