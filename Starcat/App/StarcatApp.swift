@@ -75,11 +75,11 @@ struct StarcatApp: App {
         }
     }
 
-    /// 同一次启动只准备一个数据库。关闭再打开窗口可以继续等待同一个结果。
+    /// 应用拥有启动结果。首窗关闭会取消 SwiftUI 的等待任务，菜单栏入口仍需在库就绪后建立。
     private func finishStartup() async {
         guard dependencies == nil, startupError == nil else { return }
         let preparation = await databasePreparation.result
-        guard !Task.isCancelled, dependencies == nil, startupError == nil else { return }
+        guard dependencies == nil, startupError == nil else { return }
         let startupDiagnostic = DiagnosticOperation(category: "startup", name: "appDependencies")
         switch preparation {
         case .success(let database):
@@ -90,6 +90,13 @@ struct StarcatApp: App {
             resolvedDependencies.mainWindowWorkspaceSession = mainWindowWorkspaceSession
             AppDelegate.configure(dependencies: resolvedDependencies)
             dependencies = resolvedDependencies
+            #if DEBUG
+            resolvedDependencies.subscriptionManager.applyDebugProOverride(active: DebugFlags.debugProOverride)
+            #endif
+            StatusBarController.shared.configure(dependencies: resolvedDependencies)
+            MetricKitReporter.shared.start()
+            resolvedDependencies.undoStarCleanupScheduler.start()
+            resolvedDependencies.telemetryManager.track(.appLaunched)
             CompanionServiceBootstrapper.startFromStoredConfiguration(dependencies: resolvedDependencies)
             for url in AppDelegate.takeStartupURLs() {
                 handleIncomingURL(url)
@@ -279,16 +286,6 @@ struct StarcatApp: App {
                     dependencies.subscriptionManager.applyDebugProOverride(active: DebugFlags.debugProOverride)
                 }
                 #endif
-                .onAppear {
-                    #if DEBUG
-                    dependencies.subscriptionManager.applyDebugProOverride(active: DebugFlags.debugProOverride)
-                    #endif
-                    StatusBarController.shared.configure(dependencies: dependencies)
-                    MetricKitReporter.shared.start()
-                    // Undo Star 历史记录后台清理调度器
-                    dependencies.undoStarCleanupScheduler.start()
-                    dependencies.telemetryManager.track(.appLaunched)
-                }
                 .animation(dependencies.settings.disableAnimations ? nil : .easeInOut(duration: 0.3), value: dependencies.settings.appearanceMode)
         } else if let startupError {
             StartupFailureView(error: startupError)

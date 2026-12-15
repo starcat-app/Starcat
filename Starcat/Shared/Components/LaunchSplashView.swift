@@ -266,6 +266,7 @@ struct LaunchSplashContainer<Content: View>: View {
             } onCancel: {
                 restoreTask.cancel()
             }
+            guard !Task.isCancelled else { return }
 
             if !didFinishRestore {
                 AppLog.auth.warning("restore: splash budget exceeded; continuing startup without blocking UI")
