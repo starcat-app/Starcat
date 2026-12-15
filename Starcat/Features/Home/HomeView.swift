@@ -2580,7 +2580,7 @@ struct HomeView: View {
         let stream = NotificationCenter.default.notifications(named: .releaseSubscriptionDidChange)
         for await _ in stream {
             guard !Task.isCancelled else { break }
-            await viewModel.refreshSidebar()
+            await viewModel.refreshReleaseSubscriptionCount()
         }
     }
 

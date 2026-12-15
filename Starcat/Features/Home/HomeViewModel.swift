@@ -828,6 +828,9 @@ final class HomeViewModel {
     private(set) var userSmartCollections: [UserSmartCollection] = []
     /// Release 时间线入口右侧计数：只统计当前激活订阅，已取消订阅的保留行不计入。
     private(set) var releaseSubscriptionCount: Int = 0
+    @ObservationIgnored private var releaseSubscriptionCountGeneration: UInt64 = 0
+    @ObservationIgnored private var sidebarRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var sidebarRefreshRequest: UInt64 = 0
 
     // MARK: - HOM-179：标签墙多选过滤
 
@@ -858,16 +861,7 @@ final class HomeViewModel {
     /// - 总量 1801 repos × 平均 ~3 tags = 几千条映射，内存占用可忽略（<100KB）
     /// - 切 Languages / 勾 / 取消标签时不发起 DB 查询，UI 即时响应
     /// - 与现有 `statusMap` 走的"全表加载到字典 + applyView 过滤"路径完全一致
-    private var repoTagsMap: [Int64: Set<String>] = [:] {
-        didSet {
-            // 全部本地关联包含未 Star 的知识库 / 项目；在数据刷新时一次计算，点击不重算。
-            var counts: [String: Int] = [:]
-            for tagIDs in repoTagsMap.values {
-                for tagID in tagIDs { counts[tagID, default: 0] += 1 }
-            }
-            sidebarTagCountUpperBounds = counts
-        }
-    }
+    private var repoTagsMap: [Int64: Set<String>] = [:]
 
     /// Wiki availability 的批量只读快照。缺失 key 明确表示“尚未探测”，不能当成 missing。
     /// 文件 IO / JSON decode 由 `WikiAvailabilitySnapshotLoader` 在主线程外完成。
@@ -1832,6 +1826,9 @@ final class HomeViewModel {
         reloadCoordinator.cancelAll()
         prefetchTask?.cancel()
         prefetchTask = nil
+        sidebarRefreshTask?.cancel()
+        sidebarRefreshTask = nil
+        releaseSubscriptionCountGeneration &+= 1
 
         listCache.removeAll()
         clearDatabaseSnapshots()
@@ -1875,10 +1872,12 @@ final class HomeViewModel {
         untaggedCount = 0
         libraryCount = 0
         languageStats = []
+        knowledgeLanguageStats = []
         sidebarFacetSnapshot = nil
         sidebarFacetDataRevision &+= 1
         tags = []
         tagCounts = [:]
+        sidebarTagCountUpperBounds = [:]
         githubStarLists = []
         githubStarListCounts = [:]
         githubStarListUngroupedCount = 0
@@ -1980,11 +1979,34 @@ final class HomeViewModel {
         }
     }
 
-    /// 刷新 Sidebar 数据（counts + language stats）。
-    /// 通常在 onAppear 或 sync 完成后调用。
+    /// 同步、前台事件与写入回调可能同时要求刷新。保留一条在途读；读期间又有写入时
+    /// 合并为下一次刷新，调用方等读到最后一批变更后才继续校验分类或刷新列表。
     func refreshSidebar() async {
-        defer { sidebarFacetDataRevision &+= 1 }
+        guard !Task.isCancelled else { return }
+        sidebarRefreshRequest &+= 1
+        if let sidebarRefreshTask {
+            await sidebarRefreshTask.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled { self.sidebarRefreshTask = nil }
+            }
+            var request: UInt64
+            repeat {
+                request = self.sidebarRefreshRequest
+                await self.refreshSidebarSnapshot()
+            } while !Task.isCancelled && self.sidebarRefreshRequest != request
+        }
+        sidebarRefreshTask = task
+        await task.value
+    }
+
+    private func refreshSidebarSnapshot() async {
+        guard !Task.isCancelled else { return }
         await refreshStarCounts()
+        guard !Task.isCancelled else { return }
         let previousRepoTagsMap = repoTagsMap
         let previousGitHubListCounts = githubStarListCounts
         let previousUngroupedCount = githubStarListUngroupedCount
@@ -1996,7 +2018,7 @@ final class HomeViewModel {
             async let langs = repository.languageStats()
             async let knowledgeLangs = repository.knowledgeLanguageStats()
             async let tagsResult = tagRepository.fetchAll()
-            async let tagCountsResult = repoTagRepository.repoCountsByTag()
+            async let tagRelationships = repoTagRepository.fetchSidebarTagSnapshot()
             async let githubListsResult = fetchGitHubStarLists()
             async let githubListCountsResult = fetchGitHubStarListCounts()
             async let githubUngroupedCountResult = fetchGitHubStarListUngroupedCount()
@@ -2005,35 +2027,49 @@ final class HomeViewModel {
             async let githubAIRulesResult = fetchGitHubStarListAIRules()
             async let githubAutoIgnoredResult = fetchGitHubStarListAIAutoIgnoredRepos()
             async let smartCollectionsResult = fetchUserSmartCollections()
-            async let releaseSubscriptionCountResult = fetchReleaseSubscriptionCount()
-            // HOM-179：一并刷新 repo→tagIds 映射，让 selectedTagIds 多选过滤实时生效。
-            // 与 sidebar 其他统计同步刷新，避免新增/删除 tag 后 wall 多选还按旧映射过滤。
-            async let tagAssignmentsResult = repoTagRepository.fetchAllTagIDsByRepo()
+            async let releaseSubscriptionRefresh: Void = refreshReleaseSubscriptionCount()
 
-            self.myProjectsCount = try await myProjects
-            self.projectFilterOptions = try await projectOptions
-            self.untaggedCount = try await untagged
-            self.libraryCount = try await library
-            self.languageStats = try await langs
-            self.knowledgeLanguageStats = try await knowledgeLangs
-            self.tags = try await tagsResult
-            self.tagCounts = try await tagCountsResult
-            self.githubStarLists = try await githubListsResult
-            self.githubStarListCounts = try await githubListCountsResult
-            self.githubStarListUngroupedCount = try await githubUngroupedCountResult
-            self.githubStarListAccessibleUngroupedCount = try await accessibleUngrouped
-            let githubAssignments = try await githubAssignmentsResult
-            self.githubStarListIDsByRepo = githubAssignments.mapValues { Set($0.map(\.id)) }
+            let overview = try await (
+                projects: myProjects, projectFilters: projectOptions, untagged: untagged,
+                library: library, languages: langs, libraryLanguages: knowledgeLangs
+            )
+            let tags = try await tagsResult
+            let relationships = try await tagRelationships
+            let lists = try await (
+                items: githubListsResult, counts: githubListCountsResult,
+                ungrouped: githubUngroupedCountResult, accessibleUngrouped: accessibleUngrouped
+            )
+            let assignments = try await githubAssignmentsResult
+            let rules = try await githubAIRulesResult
+            let ignored = try await githubAutoIgnoredResult
+            let collections = try await smartCollectionsResult
+            await releaseSubscriptionRefresh
+            try Task.checkCancellation()
+
+            // 账号切换会取消快照。一次同步发布确保筛选与计数读取同一批 tag 关系。
+            self.myProjectsCount = overview.projects
+            self.projectFilterOptions = overview.projectFilters
+            self.untaggedCount = overview.untagged
+            self.libraryCount = overview.library
+            self.languageStats = overview.languages
+            self.knowledgeLanguageStats = overview.libraryLanguages
+            self.tags = tags
+            self.tagCounts = relationships.starredCounts
+            self.sidebarTagCountUpperBounds = relationships.totalCounts
+            self.repoTagsMap = relationships.idsByRepo
+            self.githubStarLists = lists.items
+            self.githubStarListCounts = lists.counts
+            self.githubStarListUngroupedCount = lists.ungrouped
+            self.githubStarListAccessibleUngroupedCount = lists.accessibleUngrouped
+            self.githubStarListIDsByRepo = assignments.mapValues { Set($0.map(\.id)) }
             self.githubStarListAIRulesByListID = Dictionary(
-                uniqueKeysWithValues: try await githubAIRulesResult.map { ($0.listId, $0) }
+                uniqueKeysWithValues: rules.map { ($0.listId, $0) }
             )
-            self.githubStarListAIAutoIgnoredRepoIDs = Set(
-                try await githubAutoIgnoredResult.map(\.repoId)
-            )
-            self.userSmartCollections = try await smartCollectionsResult
-            self.releaseSubscriptionCount = try await releaseSubscriptionCountResult
-            self.repoTagsMap = try await tagAssignmentsResult
-            if previousRepoTagsMap != self.repoTagsMap {
+            self.githubStarListAIAutoIgnoredRepoIDs = Set(ignored.map(\.repoId))
+            self.userSmartCollections = collections
+            sidebarFacetDataRevision &+= 1
+            let tagsChanged = previousRepoTagsMap != relationships.idsByRepo
+            if tagsChanged {
                 removeDatabaseSnapshots { key in
                     if !key.selectedTagIDs.isEmpty { return true }
                     switch key.selection {
@@ -2061,7 +2097,7 @@ final class HomeViewModel {
             let stale = self.selectedTagIds.subtracting(validTagIds)
             if !stale.isEmpty {
                 self.selectedTagIds.subtract(stale) // didSet 会触发 applyView
-            } else if !self.selectedTagIds.isEmpty && previousRepoTagsMap != self.repoTagsMap {
+            } else if !self.selectedTagIds.isEmpty && tagsChanged {
                 // 数据库分页只缓存已加载页，标签关系变化必须重查全集条件；内存路径保留滚动位置。
                 if self.isDatabasePagingActive {
                     self.reloadOrApplyCurrentManageView()
@@ -2070,6 +2106,7 @@ final class HomeViewModel {
                 }
             }
         } catch {
+            guard !Task.isCancelled else { return }
             AppLog.database.error("refreshSidebar failed: \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -2651,9 +2688,18 @@ final class HomeViewModel {
         githubStarListIDsByRepo[repoID]?.contains(listID) == true
     }
 
-    private func fetchReleaseSubscriptionCount() async throws -> Int {
-        guard let releaseSubscriptionRepository else { return 0 }
-        return try await releaseSubscriptionRepository.fetchActive().count
+    /// Release 订阅变更只影响本项。旧请求和换号前的结果不得覆盖最新计数。
+    func refreshReleaseSubscriptionCount() async {
+        releaseSubscriptionCountGeneration &+= 1
+        let generation = releaseSubscriptionCountGeneration
+        do {
+            let count = try await releaseSubscriptionRepository?.countActive() ?? 0
+            guard !Task.isCancelled, releaseSubscriptionCountGeneration == generation else { return }
+            releaseSubscriptionCount = count
+        } catch {
+            guard !Task.isCancelled else { return }
+            AppLog.database.error("Release subscription count failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private func fetchUserSmartCollectionRule(id: String) async throws -> SmartCollectionRule {

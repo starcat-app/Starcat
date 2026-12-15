@@ -43,6 +43,12 @@ struct GRDBReleaseSubscriptionRepository: ReleaseSubscriptionRepositoryProtocol 
         }
     }
 
+    func countActive() async throws -> Int {
+        try await database.writer.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM release_subscriptions WHERE is_subscribed = 1") ?? 0
+        }
+    }
+
     func fetchAll() async throws -> [ReleaseSubscription] {
         try await database.writer.read { db in
             try ReleaseSubscription.fetchAll(db)
