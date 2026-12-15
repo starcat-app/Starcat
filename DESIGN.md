@@ -209,7 +209,9 @@ Apple 的系统字体会按字号自动处理 optical size：小字号使用更�
 
 主窗口、Agent 工作台、知识库 RAG 工作台必须共享同一个 `InterfaceScale.multiplier`。不要为某个工作台额外放大或缩小一档；如果页面需要更强的可读层级，应选择更合适的 Typography token，而不是叠加第二套倍率。
 
-Markdown 阅读正文及内容输入（包括占位提示）默认采用 16 pt 基准。仓库笔记、仓库 AI 助手及规范指定的编辑和查看入口采用 14 pt 基准。两档共享现有阅读微调与界面倍率。字号层级、WebView / MarkdownUI 选型及资源边界统一遵循 [`UI-Markdown字号与渲染规范`](docs/5-规范/UI-Markdown字号与渲染规范.md)。
+Markdown 正文及内容输入（包括占位提示）默认采用 14 pt 基准。README 与每日热点长文采用 16 pt。两档共享阅读微调、界面倍率、正文行高和块间距。字号层级、WebView / MarkdownUI 选型及资源边界遵循 [`UI-Markdown字号与渲染规范`](docs/5-规范/UI-Markdown字号与渲染规范.md)。
+
+活动时间线中栏用 `rowTitle` 15 pt 展示事件，仓库信息、摘要与日期分组用 `bodyEmphasis` 14 pt，时间、状态、类型标签与同步提示用 12 pt 的 `caption` / `captionStrong`。时间列标准档宽 60 pt，连同轴线位置跟随界面倍率。
 
 任何新增或修改的输入框必须同时遵守 [`UI-输入框与占位提示-规范`](docs/5-规范/UI-输入框与占位提示-规范.md)：优先原生 placeholder，光标、占位提示与首字符共用文字布局；禁止用独立 padding/offset 猜测基线。短任务窗口按内容确定高度，不以整页滚动掩盖布局问题。
 
