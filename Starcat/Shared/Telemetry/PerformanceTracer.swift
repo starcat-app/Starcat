@@ -39,6 +39,9 @@ enum PerformanceSpan: Sendable {
     case databaseOpen
     case databaseMigrate
     case accountSwitchBarrier
+    case accountSwitchDrain
+    case accountSwitchActivation
+    case accountSwitchResume
 }
 
 /// 用户交互到首帧之间的离散时间点。
@@ -49,6 +52,7 @@ enum PerformanceEvent: Sendable {
     case startupRequested
     case startupWindowMounted
     case startupSplashCompleted
+    case startupWorkspaceAvailable
     case settingsWindowRequested
     case settingsWindowFirstFrame
     case aboutWindowRequested
@@ -183,6 +187,12 @@ final class PerformanceTracer: @unchecked Sendable {
             return "database.migrate"
         case .accountSwitchBarrier:
             return "account.switch_barrier"
+        case .accountSwitchDrain:
+            return "account.switch.drain"
+        case .accountSwitchActivation:
+            return "account.switch.activation"
+        case .accountSwitchResume:
+            return "account.switch.resume"
         }
     }
 
@@ -194,6 +204,8 @@ final class PerformanceTracer: @unchecked Sendable {
             return "app.startup.window_mounted"
         case .startupSplashCompleted:
             return "app.startup.splash_completed"
+        case .startupWorkspaceAvailable:
+            return "app.startup.workspace_available"
         case .settingsWindowRequested:
             return "settings.window.requested"
         case .settingsWindowFirstFrame:

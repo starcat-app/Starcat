@@ -11,6 +11,20 @@ import Testing
 @MainActor
 @Suite("WidgetSnapshotPublicationGate")
 struct WidgetSnapshotPublicationGateTests {
+    @Test("账号准备期间阻止旧库发起新的 Widget 快照，切换结束后允许新账号发布")
+    func accountChangeBlocksReadyPublication() throws {
+        let gate = WidgetSnapshotPublicationGate()
+        let old = try #require(gate.beginReady(userID: 1))
+
+        gate.beginAccountChange()
+        #expect(gate.beginReady(userID: 1) == nil)
+        #expect(!gate.permits(old, currentUserID: 1))
+
+        gate.finishAccountChange()
+        let current = try #require(gate.beginReady(userID: 2))
+        #expect(gate.permits(current, currentUserID: 2))
+    }
+
 
     @Test("empty 发布立即使旧账号 ticket 失效")
     func invalidatesTicketOnAccountBoundary() throws {

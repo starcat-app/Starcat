@@ -74,12 +74,21 @@ private enum LaunchSplashPreferences {
 /// 如果被取消的网络请求没有立刻收尾，仍可能把启动页拖住。这个 actor 只负责保证
 /// restore 完成和 timeout 两条非结构化路径里只有第一条能恢复 continuation。
 private actor LaunchSplashRestoreGate {
-    private var hasResumed = false
+    private var result: Bool?
+    private var waiter: CheckedContinuation<Bool, Never>?
 
-    func resumeOnce(_ continuation: CheckedContinuation<Bool, Never>, result: Bool) {
-        guard !hasResumed else { return }
-        hasResumed = true
-        continuation.resume(returning: result)
+    func wait() async -> Bool {
+        if let result { return result }
+        return await withCheckedContinuation { waiter = $0 }
+    }
+
+    @discardableResult
+    func finish(_ result: Bool) -> Bool {
+        guard self.result == nil else { return false }
+        self.result = result
+        waiter?.resume(returning: result)
+        waiter = nil
+        return true
     }
 }
 
@@ -328,33 +337,28 @@ struct LaunchSplashContainer<Content: View>: View {
         await presentFirstRunOnboardingIfNeeded()
     }
 
-    /// 只给启动页等待登录恢复一个短预算。
-    ///
-    /// `AuthSession.restoreSessionIfAvailable()` 会访问 GitHub `/user` 校验 token，
-    /// 网络层超时较长；如果这里直接 await，离线或 GitHub 慢响应时用户会长时间停在
-    /// splash。启动页的职责是避免首屏闪烁，不应该承担完整网络恢复的等待成本。
+    /// 已验证归属的缓存账号可在本地用户库就绪后退出启动等待，GitHub 校验继续运行。
+    /// 首次或旧格式凭据仍等认证，整个启动页等待继续受相同预算约束。
     private func restoreSessionWithinSplashBudget(_ authSession: AuthSession) async -> Bool {
         let gate = LaunchSplashRestoreGate()
         let restoreTask = Task { @MainActor in
-            await authSession.restoreSessionIfAvailable()
-            return true
+            await authSession.restoreSessionIfAvailable {
+                _ = await gate.finish(true)
+            }
+            _ = await gate.finish(true)
         }
+        let timeout = Task {
+            try? await Task.sleep(for: LaunchSplashTiming.authRestoreWaitCap)
+            guard !Task.isCancelled else { return }
+            if await gate.finish(false) { restoreTask.cancel() }
+        }
+        defer { timeout.cancel() }
 
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                Task {
-                    _ = await restoreTask.value
-                    await gate.resumeOnce(continuation, result: true)
-                }
-
-                Task {
-                    try? await Task.sleep(for: LaunchSplashTiming.authRestoreWaitCap)
-                    restoreTask.cancel()
-                    await gate.resumeOnce(continuation, result: false)
-                }
-            }
+            await gate.wait()
         } onCancel: {
             restoreTask.cancel()
+            Task { await gate.finish(false) }
         }
     }
 

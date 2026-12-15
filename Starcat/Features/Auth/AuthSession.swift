@@ -259,7 +259,7 @@ final class AuthSession {
     /// - "restore: token invalid (401)" → token 被 GitHub 撤销
     /// - "restore: network error" → 拉 /user 网络失败，token 仍保留
     /// - "restore: success" → 正常恢复
-    func restoreSessionIfAvailable() async {
+    func restoreSessionIfAvailable(onLocalSessionReady: (() async -> Void)? = nil) async {
         // 测试期跳过：ad-hoc 签名下 keychain.loadGithubToken() 会触发 ACL 授权弹窗，
         // 测试 host 无窗口接收 → 主线程 hang → testmanagerd 超时。
         // 详见 docs/4-工程进度/踩坑与故障记录/2026-05-30-Keychain-临时绕过方案.md
@@ -267,11 +267,11 @@ final class AuthSession {
             AppLog.auth.info("restore: test host detected, skip session restore")
             return
         }
-        await restoreStoredSession()
+        await restoreStoredSession(onLocalSessionReady: onLocalSessionReady)
     }
 
     /// 单测可直接注入加密存储替身，启动入口仍保留系统钥匙串门控。
-    func restoreStoredSession() async {
+    func restoreStoredSession(onLocalSessionReady: (() async -> Void)? = nil) async {
         guard !isAccountOperationInProgress else { return }
         isRestoring = true
         defer { isRestoring = false }
@@ -300,6 +300,10 @@ final class AuthSession {
             let cached = userProfileService?.primeFromCache()
             let cachedUser = cached.flatMap { $0.id == id ? $0 : nil } ?? account.cachedUser
             await activateCachedSession(cachedUser)
+            // 只有缓存资料已绑定实际用户库时才允许启动页结束等待。凭据验证随后照常完成。
+            if !Task.isCancelled, state.user?.id == id, activeDatabaseUserID.map({ $0() == id }) ?? true {
+                await onLocalSessionReady?()
+            }
         }
 
         do {

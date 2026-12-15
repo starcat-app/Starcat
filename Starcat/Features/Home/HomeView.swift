@@ -75,6 +75,7 @@ struct HomeView: View {
     /// 子窗口必须挂到主窗口，不能误用状态 popover 或其它 Scene 的焦点窗口。
     @State private var mainWindowReference = WorkspaceSceneWindowReference()
     @State private var hasRestoredInitialNavigation = false
+    @State private var didMarkStartupWorkspace = false
     /// Widget Release Deep Link 的一次性定位目标；普通 Sidebar 入口保持为 nil。
     @State private var releaseTimelineTargetID: Int64?
     @State private var releaseWorkspace: ReleaseTimelineViewModel?
@@ -906,6 +907,13 @@ struct HomeView: View {
         }
         .task {
             await bootstrapHome()
+        }
+        .task(id: startupWorkspaceAvailable) {
+            guard startupWorkspaceAvailable, !didMarkStartupWorkspace else { return }
+            await Task.yield()
+            guard !Task.isCancelled, startupWorkspaceAvailable else { return }
+            didMarkStartupWorkspace = true
+            PerformanceTracer.shared.mark(.startupWorkspaceAvailable)
         }
         // 冷启动恢复登录时，缓存 profile 可能先让 HomeView 查询匿名库，随后才完成
         // `_anonymous` → 用户库切换。数据库 revision 是切库完成后的确定边沿；在这里
@@ -2413,6 +2421,13 @@ struct HomeView: View {
             await dependencies.exploreCatalogStore.reload()
         }
         // 周刊缓存计数由侧栏在非周刊页恢复；进入周刊后只接收列表快照的摘要。
+    }
+
+    /// 启动页退场与可用路由分别计时，账号切换中或尚未挂载的窗口不会上报。
+    private var startupWorkspaceAvailable: Bool {
+        hasRestoredInitialNavigation && mainWindowReference.window != nil &&
+        !firstRunOnboardingActive && !dependencies.isChangingWorkspaceAccount &&
+        dependencies.database.currentUserId == authSession.state.user?.id
     }
 
     /// README 预拉与 AI 语义索引是两条后台链路。这里单独封装预拉门控，
