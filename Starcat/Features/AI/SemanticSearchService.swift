@@ -523,16 +523,12 @@ final class SemanticSearchService {
         let summaryLookup = await loadAISummaryLookup(repos: repos)
 
         for repo in repos {
+            try Task.checkCancellation()
             let snapshot = await buildSnapshot(
                 for: repo,
                 truncateLength: truncateLen,
                 summaryLookup: summaryLookup
             )
-            let renderedText = IndexedTextBuilder.render(
-                snapshot: snapshot,
-                userPromptTemplate: embeddingTemplate
-            )
-
             if !force, let row = existing[repo.id] {
                 let oldSnapshot = try? IndexedSnapshot.decode(payload: row.snapshotPayload)
                 if !IndexedTextDiff.shouldRebuild(
@@ -544,8 +540,13 @@ final class SemanticSearchService {
                     continue
                 }
             }
+            let renderedText = IndexedTextBuilder.render(
+                snapshot: snapshot,
+                userPromptTemplate: embeddingTemplate
+            )
             workItems.append(WorkItem(repo: repo, snapshot: snapshot, renderedText: renderedText))
         }
+        try Task.checkCancellation()
         guard !workItems.isEmpty else {
             progress.finish()
             return 0
@@ -553,7 +554,9 @@ final class SemanticSearchService {
 
         // 分批调 embedding API。跳过的仓已计入 completed，这里只加实际写入的批次。
         for chunk in workItems.chunked(into: batchSize) {
+            try Task.checkCancellation()
             let vectors = try await client.embeddings(inputs: chunk.map(\.renderedText), model: model)
+            try Task.checkCancellation()
             let now = ISO8601DateFormatter.shared.string(from: Date())
             let rows = try zip(chunk, vectors).map { item, vector -> RepoEmbedding in
                 return RepoEmbedding(
@@ -613,17 +616,7 @@ final class SemanticSearchService {
         }
     }
 
-    /// 一次索引任务内批量读取 AI 摘要，避免每个 repo 都全表扫描 `ai_summaries`。
-    ///
-    /// `fetchLatestPerRepo()` 本身会按 `generated_at DESC` 读全表并在应用层去重；
-    /// 如果在 `buildSnapshot` 的 per-repo 循环里调用，语义搜索 1.8K stars 时会退化为
-    /// 1.8K 次全表扫描。这里在 `ensureIndexed` 开头只读一次，后续按 repo id 查字典。
-    ///
-    /// P2-2（2026-11-22 性能专项）：单仓刷新（笔记保存 / 摘要生成后的
-    /// `refreshIndexIfChanged(for:)`）只带一个 repo 进来，改走 `fetchLatest(repoId:)`
-    /// 的 `WHERE repo_id = ?` 限定查询，不为一条摘要付全表扫描；结果语义与全表
-    /// 去重一致（同 repo 按 `generated_at DESC` 取首条）。internal 可见性供单测直验
-    /// 单仓路由。
+    /// 每批只读实际候选的摘要，单仓沿用直接查询。两条路径都按生成时间取最新一条。
     func loadAISummaryLookup(repos: [Repo]) async -> [Int64: AISummaryRecord] {
         guard let summaryRepo = summaryRepository else { return [:] }
         do {
@@ -632,7 +625,7 @@ final class SemanticSearchService {
                 guard let record = try await summaryRepo.fetchLatest(repoId: repoID) else { return [:] }
                 return [repoID: record]
             }
-            return try await summaryRepo.fetchLatestPerRepo()
+            return try await summaryRepo.fetchLatestPerRepo(repoIDs: repos.map(\.id))
         } catch {
             AppLog.ai.error("loadAISummaryLookup failed: \(error.localizedDescription, privacy: .public)")
             return [:]

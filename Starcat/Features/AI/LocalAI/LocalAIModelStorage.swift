@@ -148,7 +148,7 @@ enum LocalAIModelStorage {
         modelDirectory.appendingPathComponent("manifest.json")
     }
 
-    /// 线程安全便捷查询：按 entry id 扫描磁盘解析安装目录。
+    /// 推理入口按 entry id 解析安装目录，只解码目标型号的 manifest。
     ///
     /// 为什么不走 `LocalAIModelManager`：manager 是 @MainActor 的 UI 状态机，而
     /// `LocalMLXClient` 的模型目录解析发生在推理任务上下文（任意线程）。磁盘扫描
@@ -157,10 +157,18 @@ enum LocalAIModelStorage {
         entryID: String, fileManager: FileManager = .default
     ) -> URL? {
         guard let entry = LocalAIModelCatalog.entry(id: entryID),
-            let manifest = try? listInstalled(fileManager: fileManager)
-                .first(where: { $0.id == entryID })
-        else { return nil }
-        return try? modelDirectory(entry: entry, revision: manifest.revision, fileManager: fileManager)
+              let root = try? modelsRootURL(fileManager: fileManager) else { return nil }
+        let typeRoot = typeDirectory(for: entry.type, modelsRoot: root)
+        let prefix = "\(entryID)@"
+        let candidates = ((try? fileManager.contentsOfDirectory(at: typeRoot, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix(prefix) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for candidate in candidates {
+            guard let manifest = try? loadManifest(from: candidate, fileManager: fileManager),
+                  manifest.id == entryID else { continue }
+            return modelDirectory(entry: entry, revision: manifest.revision, modelsRoot: root)
+        }
+        return nil
     }
 
     // MARK: - manifest 读写
