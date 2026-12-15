@@ -205,7 +205,8 @@ final class SearchCoordinator {
 
     /// 基础结果与发现快照共用同一份已落库状态，迟到的网络卡片不能恢复旧心形。
     func applyingLibraryUpdates(to candidates: [RepositoryCandidate]) -> [RepositoryCandidate] {
-        candidates.map { candidate in
+        guard !libraryUpdates.isEmpty else { return candidates }
+        return candidates.map { candidate in
             guard let update = libraryUpdates.first(where: {
                 Self.isSameRepository($0.identity, candidate.identity)
             }) else { return candidate }
@@ -241,13 +242,17 @@ final class SearchCoordinator {
         let source = provider.source
         activeTasks[source]?.task.cancel()
         let requestGeneration = generation
+        let removesResults = !append && (loadedPages[source] != nil || contentSummaries[source] != nil)
         if !append {
             loadedPages[source] = nil
             contentSummaries[source] = nil
             providerRequests[source] = request
         }
         statuses[source] = .loading
-        rebuildLoadedResults()
+        // 新来源开始或同来源续页只改变加载状态；等到结果实际变化再重建候选。
+        if removesResults {
+            rebuildLoadedResults()
+        }
 
         let task = Task {
             do {

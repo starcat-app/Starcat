@@ -4124,35 +4124,23 @@ final class HomeViewModel {
                 rule: effective,
                 context: smartCollectionFilterContext ?? .empty
             )
-        } else {
-            if filters.hideArchived { view.removeAll { $0.isArchived } }
-            if filters.hideForks    { view.removeAll { $0.isFork } }
-            if let status = filters.statusFilter {
-                view.removeAll { repo in
-                    let actual = statusMap[repo.id] ?? .unread
-                    return actual != status
+        } else if filters.hideArchived || filters.hideForks || filters.statusFilter != nil
+                    || filters.libraryFilter != .all || !tagIDs.isEmpty {
+            // 组合筛选在一次遍历中短路，避免每个开关各自压缩一遍搜索的完整候选数组。
+            view.removeAll { repo in
+                if filters.hideArchived && repo.isArchived { return true }
+                if filters.hideForks && repo.isFork { return true }
+                if let status = filters.statusFilter, (statusMap[repo.id] ?? .unread) != status {
+                    return true
                 }
-            }
-            switch filters.libraryFilter {
-            case .all:
-                break
-            case .inLibrary:
-                view.removeAll { repo in
-                    (libraryStateMap[repo.id] ?? .outsideLibrary) != .inLibrary
+                if filters.libraryFilter != .all {
+                    let isInLibrary = libraryStateMap[repo.id] == .inLibrary
+                    if isInLibrary != (filters.libraryFilter == .inLibrary) { return true }
                 }
-            case .outsideLibrary:
-                view.removeAll { repo in
-                    (libraryStateMap[repo.id] ?? .outsideLibrary) == .inLibrary
-                }
-            }
-            if !tagIDs.isEmpty {
-                view.removeAll { repo in
-                    let tagsOfRepo = repoTagsMap[repo.id] ?? []
-                    return tagsOfRepo.isDisjoint(with: tagIDs)
-                }
+                return !tagIDs.isEmpty && (repoTagsMap[repo.id] ?? []).isDisjoint(with: tagIDs)
             }
         }
-        if !ignoringSidebarLanguage {
+        if !ignoringSidebarLanguage, filters.repoLanguageFilter != .all {
             let excluded = Set(interestedLanguages)
             view.removeAll { !filters.repoLanguageFilter.matches($0.language, excluding: excluded) }
         }
@@ -4189,8 +4177,8 @@ final class HomeViewModel {
                 selectedSort = sortOption.comparator
             }
 
-            if isSearching {
-                // 搜索结果的相关性 / 用户显式排序优先，Pin 不参与搜索结果重排。
+            if isSearching || pinnedRepoTimestamps.isEmpty {
+                // 搜索沿用用户排序。没有置顶时也直接排序，省去每次比较的两次 Pin 字典查询。
                 view.sort(by: selectedSort)
             } else {
                 view.sort { lhs, rhs in
