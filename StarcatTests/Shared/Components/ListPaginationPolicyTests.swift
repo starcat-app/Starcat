@@ -213,6 +213,39 @@ struct ListPaginationPolicyTests {
         #expect(snapshot([99, 1, 2, 3], query: "1:stars", pin: 99).update(from: previous) == .replace)
     }
 
+    @Test("复用行身份的点选不读取旧几何，追加只接收新行并保留原视口")
+    @MainActor
+    func stablePrefixUpdatesOnlyTheTail() {
+        let viewport = RepoCardViewport()
+        let positions = RepoCardScrollPositions()
+        let initial = RepoCardViewport.Snapshot(
+            query: "0:stars", ids: (1...20).map(AnyHashable.init), temporaryLeadingID: nil
+        )
+        viewport.update(initial, positions: positions, prioritizesExplicitScroll: false,
+                        windowCount: 20, firstCardIDs: { [1] }, visibleAnchor: { nil })
+        viewport.didPosition(query: "0:stars")
+
+        let selection = viewport.updateStablePrefix(
+            tail: [AnyHashable](), positions: positions, prioritizesExplicitScroll: false, windowCount: 20
+        ) {
+            Issue.record("点选不该读取视口锚点")
+            return nil
+        }
+        #expect(selection == .unchanged)
+        #expect(viewport.snapshot == initial)
+
+        let append = viewport.updateStablePrefix(
+            tail: [AnyHashable(21), AnyHashable(22)], positions: positions, prioritizesExplicitScroll: false, windowCount: 22
+        ) {
+            .init(candidates: [.init(id: 2, offset: -12)])
+        }
+        #expect(append == .append(from: 20))
+        #expect(viewport.snapshot?.ids == (1...22).map(AnyHashable.init))
+        #expect(viewport.pending?.candidate.id == AnyHashable(2))
+        #expect(viewport.pending?.candidate.offset == -12)
+        #expect(positions.visibleLimit(for: "stars", scope: 0) == 22)
+    }
+
     @Test("追加稳定只锁定旧可见行，绝不主动滚到离屏行")
     func appendAnchorKeepsMountedCandidateOnly() {
         let anchor = RepoCardScrollAnchor(candidates: [.init(id: 40, offset: -17), .init(id: 41, offset: 96)])

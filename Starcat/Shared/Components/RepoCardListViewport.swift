@@ -95,7 +95,7 @@ final class RepoCardViewport {
         }
 
         let query: String
-        let ids: [AnyHashable]
+        var ids: [AnyHashable]
         let temporaryLeadingID: AnyHashable?
 
         func update(from previous: Self?) -> Update {
@@ -141,9 +141,15 @@ final class RepoCardViewport {
         self.positions = positions
         let previous = snapshot
         let change = next.update(from: previous)
-        if change == .unchanged {
-            if prioritizesExplicitScroll { explicitScroll() }
-            return change
+        switch change {
+        case .unchanged, .append:
+            let start = previous?.ids.count ?? 0
+            return updateStablePrefix(
+                tail: next.ids[start...], positions: positions, prioritizesExplicitScroll: prioritizesExplicitScroll,
+                windowCount: windowCount, visibleAnchor: visibleAnchor
+            )
+        case .replace:
+            break
         }
 
         if pending == nil, let anchor = visibleAnchor() { save(anchor) }
@@ -152,24 +158,14 @@ final class RepoCardViewport {
         let previouslyVisible = lastAnchor?.candidates.map(\.id) ?? []
         snapshot = next
         positions?.rememberWindow(windowCount, for: next.query)
-        switch change {
-        case .append(let start):
-            if entrance != .restoring {
-                pending = saved?.appendCandidate(in: activeIDs).map {
-                    PendingScroll(candidate: $0, isAppendStabilization: true)
-                }
-            }
-            activeIDs.formUnion(next.ids[start...])
-        case .replace, .unchanged:
-            activeIDs = Set(next.ids)
-            let removedPin = sameQuery && previous?.temporaryLeadingID != next.temporaryLeadingID
-                ? previous?.temporaryLeadingID : nil
-            let candidate = saved?.surviving(
-                in: activeIDs, previousOrder: sameQuery ? previous?.ids ?? [] : [], excluding: removedPin
-            )
-            let first = next.ids.first.map { RepoCardScrollAnchor.Candidate(id: $0, offset: 0) }
-            pending = (candidate ?? first).map { PendingScroll(candidate: $0, isAppendStabilization: false) }
-        }
+        activeIDs = Set(next.ids)
+        let removedPin = sameQuery && previous?.temporaryLeadingID != next.temporaryLeadingID
+            ? previous?.temporaryLeadingID : nil
+        let candidate = saved?.surviving(
+            in: activeIDs, previousOrder: sameQuery ? previous?.ids ?? [] : [], excluding: removedPin
+        )
+        let first = next.ids.first.map { RepoCardScrollAnchor.Candidate(id: $0, offset: 0) }
+        pending = (candidate ?? first).map { PendingScroll(candidate: $0, isAppendStabilization: false) }
         if !sameQuery {
             entrance = saved != nil && pending != nil ? .restoring : .ready
             revealIDs = saved == nil ? Set(firstCardIDs()).subtracting(previouslyVisible) : []
@@ -177,6 +173,32 @@ final class RepoCardViewport {
         }
         if prioritizesExplicitScroll { explicitScroll() }
         return change
+    }
+
+    /// 调用方已确认查询、置顶和旧前缀身份。选择只传空尾部，分页只追加新 ID。
+    func updateStablePrefix(
+        tail: some Collection<AnyHashable>,
+        positions: RepoCardScrollPositions?,
+        prioritizesExplicitScroll: Bool,
+        windowCount: Int,
+        visibleAnchor: () -> RepoCardScrollAnchor?
+    ) -> Snapshot.Update {
+        self.positions = positions
+        guard !tail.isEmpty, let start = snapshot?.ids.count, let query = snapshot?.query else {
+            if prioritizesExplicitScroll { explicitScroll() }
+            return .unchanged
+        }
+        if pending == nil, let anchor = visibleAnchor() { save(anchor) }
+        if entrance != .restoring {
+            pending = lastAnchor?.appendCandidate(in: activeIDs).map {
+                PendingScroll(candidate: $0, isAppendStabilization: true)
+            }
+        }
+        snapshot?.ids.append(contentsOf: tail)
+        activeIDs.formUnion(tail)
+        positions?.rememberWindow(windowCount, for: query)
+        if prioritizesExplicitScroll { explicitScroll() }
+        return .append(from: start)
     }
 
     func didPosition(query: String) {

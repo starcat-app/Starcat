@@ -498,6 +498,7 @@ private struct CodeGraphSheetItem: Identifiable {
 private struct RepoBadgeCacheLoadIdentity: Hashable {
     let itemsRevision: Int
     let itemCount: Int
+    var temporaryLeadingID: Int64?
 }
 
 struct RepoListView: View {
@@ -2045,6 +2046,7 @@ struct RepoListView: View {
         } : nil
         return RepoCardTable(
             rows: rows, id: \.id, query: query,
+            rowsRevision: viewModel.itemsRevision,
             selectedID: store.isActive ? nil : selection.wrappedValue,
             temporaryLeadingID: pinned?.id, scrollRequest: request,
             scrollToTopRevision: externalStarInboxScrollRequestRevision,
@@ -2073,7 +2075,12 @@ struct RepoListView: View {
                 await readmeAPI.prefetch(for: repo)
             }
         }
-            .linuxDoSourceBadges(for: rows.map(\.id))
+            .linuxDoSourceBadges(
+                identity: RepoBadgeCacheLoadIdentity(
+                    itemsRevision: viewModel.itemsRevision, itemCount: rows.count, temporaryLeadingID: pinned?.id
+                ),
+                isEmpty: rows.isEmpty
+            ) { rows.map(\.id) }
             .automaticListPagination(
                 visibleItemCount: rows.count - leadingCount,
                 loadedItemCount: viewModel.loadedListOffset,

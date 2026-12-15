@@ -6,6 +6,8 @@ struct RepoCardTable<Row, ID: Hashable & Sendable, Content: View>: View {
     let rows: [Row]
     let id: KeyPath<Row, ID>
     let query: String
+    /// 提供时保证同 revision 内已有 ID 顺序不变。没有此契约的来源仍核对实际 ID。
+    var rowsRevision: Int?
     var selectedID: ID?
     var temporaryLeadingID: ID?
     var scrollRequest: RepoCardTableScrollRequest<ID>?
@@ -209,27 +211,14 @@ private struct RepoCardTableBridge<Row, ID: Hashable & Sendable, Content: View>:
             presentation: RepoCardTablePresentation
         ) {
             let previous = input
-            let snapshot = RepoCardViewport.Snapshot(
-                query: "\(environment.repoCardScrollScope):\(next.query)",
-                ids: next.rows.map { AnyHashable($0[keyPath: next.id]) },
-                temporaryLeadingID: next.temporaryLeadingID.map { AnyHashable($0) }
-            )
             if lastTopRevision != nil, next.scrollToTopRevision != lastTopRevision {
                 scrollToTop = true
             }
             lastTopRevision = next.scrollToTopRevision
-            let sameQuery = viewport.snapshot?.query == snapshot.query
-            let update = viewport.update(
-                snapshot, positions: environment.repoCardScrollPositions,
-                prioritizesExplicitScroll: next.scrollRequest != nil || scrollToTop,
-                windowCount: environment.repoCardPaginationContext?.page.visibleItemCount ?? next.rows.count
-            ) {
-                Array(next.rows.indices.lazy.filter {
-                    ListRowRevealMetrics.shouldAnimate(index: next.pageIndex(next.rows[$0], $0))
-                }.prefix(ListRowRevealMetrics.animatedRowLimit).map { snapshot.ids[$0] })
-            } visibleAnchor: {
-                visibleAnchor()
-            }
+            let query = "\(environment.repoCardScrollScope):\(next.query)"
+            let sameQuery = viewport.snapshot?.query == query
+            let update = updateIdentity(next, previous: previous, query: query, environment: environment)
+            guard let ids = viewport.snapshot?.ids else { return }
             input = next
             self.environment = environment
             self.presentation = presentation
@@ -244,7 +233,7 @@ private struct RepoCardTableBridge<Row, ID: Hashable & Sendable, Content: View>:
             switch update {
             case .replace:
                 indices.removeAll(keepingCapacity: true)
-                indexRows(snapshot.ids, from: 0)
+                indexRows(ids, from: 0)
                 measuredHeights.removeAll(keepingCapacity: true)
                 if sameQuery {
                     heights = heights.filter { indices[$0.key] != nil }
@@ -254,8 +243,8 @@ private struct RepoCardTableBridge<Row, ID: Hashable & Sendable, Content: View>:
                 selection.hide()
                 table.reloadData()
             case .append(let start):
-                indexRows(snapshot.ids, from: start)
-                table.insertRows(at: IndexSet(integersIn: start..<snapshot.ids.count), withAnimation: [])
+                indexRows(ids, from: start)
+                table.insertRows(at: IndexSet(integersIn: start..<ids.count), withAnimation: [])
                 updateMountedRows()
             case .unchanged:
                 updateMountedRows()
@@ -269,6 +258,50 @@ private struct RepoCardTableBridge<Row, ID: Hashable & Sendable, Content: View>:
                 }
             }
             scheduleLayout()
+        }
+
+        private func updateIdentity(
+            _ next: RepoCardTable<Row, ID, Content>,
+            previous: RepoCardTable<Row, ID, Content>?,
+            query: String,
+            environment: EnvironmentValues
+        ) -> RepoCardViewport.Snapshot.Update {
+            let pin = next.temporaryLeadingID.map(AnyHashable.init)
+            let positions = environment.repoCardScrollPositions
+            let explicitScroll = next.scrollRequest != nil || scrollToTop
+            let windowCount = environment.repoCardPaginationContext?.page.visibleItemCount ?? next.rows.count
+            if let previous, previous.id == next.id,
+               viewport.snapshot?.query == query, viewport.snapshot?.temporaryLeadingID == pin,
+               let count = viewport.snapshot?.ids.count, count > 0, next.rows.count >= count,
+               (next.rowsRevision != nil && next.rowsRevision == previous.rowsRevision ||
+                    sharesRows(next.rows, with: previous.rows)) {
+                let tail = next.rows.dropFirst(count).map { AnyHashable($0[keyPath: next.id]) }
+                return viewport.updateStablePrefix(
+                    tail: tail, positions: positions, prioritizesExplicitScroll: explicitScroll,
+                    windowCount: windowCount, visibleAnchor: visibleAnchor
+                )
+            }
+
+            let snapshot = RepoCardViewport.Snapshot(
+                query: query, ids: next.rows.map { AnyHashable($0[keyPath: next.id]) }, temporaryLeadingID: pin
+            )
+            return viewport.update(
+                snapshot, positions: positions, prioritizesExplicitScroll: explicitScroll, windowCount: windowCount
+            ) {
+                next.rows.indices.lazy.filter {
+                    ListRowRevealMetrics.shouldAnimate(index: next.pageIndex(next.rows[$0], $0))
+                }.prefix(ListRowRevealMetrics.animatedRowLimit).map { snapshot.ids[$0] }
+            } visibleAnchor: {
+                visibleAnchor()
+            }
+        }
+
+        /// 两个 Array 同时借用相同的 COW 存储时无需重新提取 ID。地址只在借用期间比较。
+        private func sharesRows(_ lhs: [Row], with rhs: [Row]) -> Bool {
+            guard lhs.count == rhs.count else { return false }
+            return lhs.withUnsafeBufferPointer { left in
+                rhs.withUnsafeBufferPointer { right in left.baseAddress == right.baseAddress }
+            }
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { input?.rows.count ?? 0 }
