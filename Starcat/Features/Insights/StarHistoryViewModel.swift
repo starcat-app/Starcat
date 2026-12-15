@@ -35,6 +35,12 @@ final class StarHistoryViewModel {
     private let repository: any RepoStarHistoryRepositoryProtocol
     private let sleep: Sleep
     private var generation: UInt64 = 0
+    private struct ChartIdentity: Equatable {
+        let repoID: Int64
+        let createdAt: String?
+        let day: Int
+    }
+    private var chartIdentity: ChartIdentity?
 
     private(set) var activeRepoID: Int64?
     private(set) var range: StarHistoryRange = .oneYear
@@ -123,7 +129,7 @@ final class StarHistoryViewModel {
             guard owns(requestedGeneration, repoID: repo.id) else { return }
             // 目标范围没有缓存时继续展示原曲线；空缓存不是一份值得覆盖 UI 的新数据。
             if !preserveVisibleSnapshot || !cached.points.isEmpty || snapshot == nil {
-                applySnapshot(cached, repo: repo)
+                guard await applySnapshot(cached, repo: repo, generation: requestedGeneration) else { return }
                 apply(cached.remoteState)
             }
         } catch is CancellationError {
@@ -194,7 +200,7 @@ final class StarHistoryViewModel {
             }
             guard owns(requestedGeneration, repoID: repo.id) else { return }
 
-            applySnapshot(refreshed, repo: repo)
+            guard await applySnapshot(refreshed, repo: repo, generation: requestedGeneration) else { return }
             apply(refreshed.remoteState)
             guard case .building(let retryAfter) = refreshed.remoteState,
                   automaticPolls < Self.maximumAutomaticPolls
@@ -229,13 +235,29 @@ final class StarHistoryViewModel {
     }
 
     /// 图表抽稀和分组只跟 Snapshot 生命周期一起更新；洞察页滚动不再重复处理完整日级序列。
-    private func applySnapshot(_ newSnapshot: StarHistorySnapshot, repo: Repo) {
-        snapshot = newSnapshot
-        chartRenderModel = StarHistoryChartRenderModel(
-            points: newSnapshot.points,
-            range: newSnapshot.range,
-            repositoryCreatedAt: repo.createdAt.flatMap(ISO8601DateFormatter.githubDate(from:))
+    /// 图表抽稀和刻度在后台准备；304 与同日缓存命中复用图表，但刷新状态仍随响应更新。
+    private func applySnapshot(_ newSnapshot: StarHistorySnapshot, repo: Repo, generation: UInt64) async -> Bool {
+        let now = Date()
+        let identity = ChartIdentity(
+            repoID: repo.id, createdAt: repo.createdAt,
+            day: Int((now.timeIntervalSince1970 / 86_400).rounded(.down))
         )
+        guard !Task.isCancelled, owns(generation, repoID: repo.id) else { return false }
+        if chartIdentity != identity || snapshot?.points != newSnapshot.points || snapshot?.range != newSnapshot.range {
+            let model = await Task.detached(priority: .userInitiated) {
+                StarHistoryChartRenderModel(
+                    points: newSnapshot.points,
+                    range: newSnapshot.range,
+                    repositoryCreatedAt: repo.createdAt.flatMap(ISO8601DateFormatter.githubDate(from:)),
+                    now: now
+                )
+            }.value
+            guard !Task.isCancelled, owns(generation, repoID: repo.id) else { return false }
+            chartIdentity = identity
+            chartRenderModel = model
+        }
+        snapshot = newSnapshot
+        return true
     }
 
     private func owns(_ requestedGeneration: UInt64, repoID: Int64) -> Bool {
