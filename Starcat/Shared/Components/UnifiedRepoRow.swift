@@ -333,8 +333,7 @@ struct UnifiedRepoRow: View {
 
     /// accent 颜色：优先 language；nil 时让 RepoRowSurface 用系统色
     private var accentColor: Color? {
-        guard let language = card.language, !language.isEmpty else { return nil }
-        return LanguageColor.color(for: language)
+        RepoRowSelectionStyle.accent(for: card.language)
     }
 
     /// 头像 + 知识库/Activity 角标。

@@ -151,30 +151,32 @@ struct ListPaginationPolicyTests {
         let positions = RepoCardScrollPositions()
         let viewport = RepoCardViewport()
         func publish(_ query: String, _ ids: [Int]) {
-            viewport.update(.init(query: query, ids: ids.map(AnyHashable.init), temporaryLeadingID: nil),
-                            positions: positions, prioritizesExplicitScroll: false) { _ in }
+            viewport.update(
+                .init(query: query, ids: ids.map(AnyHashable.init), temporaryLeadingID: nil),
+                positions: positions, prioritizesExplicitScroll: false, windowCount: ids.count,
+                firstCardIDs: { ids.prefix(15).map(AnyHashable.init) }, visibleAnchor: { nil }
+            )
         }
         let firstWindow = Array(1...80)
         publish("0:swift", firstWindow)
-        #expect(viewport.entrance.phase == .ready("0:swift"))
+        #expect(viewport.entrance == .ready)
         #expect(viewport.claimReveal(id: 1, query: "0:swift"))
         positions.save(.init(candidates: [.init(id: 74, offset: -17)]), for: "0:swift")
         publish("0:go", [100, 101])
         #expect(positions.visibleLimit(for: "swift", scope: 0) == 80)
-        #expect(viewport.entrance.awaitsPosition(for: "0:swift", positions: positions))
         publish("0:swift", firstWindow)
         #expect(!viewport.claimReveal(id: 1, query: "0:swift"))
         publish("0:swift", Array(1...100))
         #expect(viewport.pending?.candidate.id == AnyHashable(74))
         #expect(viewport.pending?.candidate.offset == -17)
         #expect(viewport.pending?.isAppendStabilization == false)
-        viewport.entrance.didRestore("0:go")
-        #expect(viewport.entrance.phase == .restoring("0:swift"))
-        viewport.entrance.didRestore("0:swift")
-        #expect(!viewport.entrance.awaitsPosition(for: "0:swift", positions: positions))
+        viewport.didPosition(query: "0:go")
+        #expect(viewport.entrance == .restoring)
+        viewport.didPosition(query: "0:swift")
+        #expect(viewport.entrance == .restored)
         publish("0:swift", Array(1...120))
         publish("0:swift", Array((1...120).reversed()))
-        #expect(viewport.entrance.phase == .restored("0:swift"))
+        #expect(viewport.entrance == .restored)
         #expect(!viewport.claimReveal(id: 1, query: "0:swift"))
     }
 
@@ -185,15 +187,30 @@ struct ListPaginationPolicyTests {
         positions.save(.init(candidates: [.init(id: 90, offset: -12)]), for: "stars")
         let snapshot = RepoCardViewport.Snapshot(query: "stars", ids: [90], temporaryLeadingID: nil)
         let viewport = RepoCardViewport()
-        viewport.update(snapshot, positions: positions, prioritizesExplicitScroll: false) { _ in }
+        viewport.update(snapshot, positions: positions, prioritizesExplicitScroll: false,
+                        windowCount: 1, firstCardIDs: { [90] }, visibleAnchor: { nil })
         viewport.explicitScroll()
-        viewport.entrance.didRestore("stars")
-        #expect(viewport.entrance.phase == .ready("stars"))
+        viewport.didPosition(query: "stars")
+        #expect(viewport.entrance == .ready)
         #expect(viewport.pending == nil)
-        viewport.detach()
-        viewport.update(snapshot, positions: positions, prioritizesExplicitScroll: true) { _ in }
-        #expect(!viewport.entrance.awaitsPosition(for: "stars", positions: positions))
-        #expect(!viewport.claimReveal(id: 90, query: "stars"))
+        let newViewport = RepoCardViewport()
+        newViewport.update(snapshot, positions: positions, prioritizesExplicitScroll: true,
+                           windowCount: 1, firstCardIDs: { [90] }, visibleAnchor: { nil })
+        #expect(newViewport.entrance == .ready)
+        #expect(!newViewport.claimReveal(id: 90, query: "stars"))
+    }
+
+    @Test("表格只在同查询同前缀时追加，换序、换库和撤下定位行需要重新定位")
+    func cardTableDistinguishesAppendFromReplacement() {
+        func snapshot(_ ids: [Int], query: String = "0:stars", pin: Int? = nil) -> RepoCardViewport.Snapshot {
+            .init(query: query, ids: ids.map(AnyHashable.init), temporaryLeadingID: pin.map(AnyHashable.init))
+        }
+        let previous = snapshot([99, 1, 2], pin: 99)
+        #expect(snapshot([99, 1, 2], pin: 99).update(from: previous) == .unchanged)
+        #expect(snapshot([99, 1, 2, 3], pin: 99).update(from: previous) == .append(from: 3))
+        #expect(snapshot([99, 1, 2]).update(from: previous) == .replace)
+        #expect(snapshot([99, 2, 1], pin: 99).update(from: previous) == .replace)
+        #expect(snapshot([99, 1, 2, 3], query: "1:stars", pin: 99).update(from: previous) == .replace)
     }
 
     @Test("追加稳定只锁定旧可见行，绝不主动滚到离屏行")

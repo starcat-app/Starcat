@@ -1767,6 +1767,10 @@ struct HomeView: View {
                 selectSidebarRootPage(.insights)
             }
         )
+        .environment(
+            \.repoSelectionGuideActive,
+            !firstRunOnboardingActive && !gettingStartedStore.isDismissed && gettingStartedActiveStepID == .selectRepo
+        )
     }
 
     @ViewBuilder

@@ -501,8 +501,6 @@ private struct RepoBadgeCacheLoadIdentity: Hashable {
 }
 
 struct RepoListView: View {
-    @Namespace private var selectionSpace
-
     private static let navigationBreadcrumbSeparator = " › "
     private static let navigationBreadcrumbSegmentLimit = 24
 
@@ -520,6 +518,7 @@ struct RepoListView: View {
     @Environment(\.locale) private var locale
     @Environment(\.starcatInterfaceScale) private var interfaceScale
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.repoSelectionGuideActive) private var repoSelectionGuideActive
 
     /// HOM-54：TrendingRepository，用于渲染 Trending 页面。
     var trendingRepository: (any TrendingRepositoryProtocol)?
@@ -1957,17 +1956,12 @@ struct RepoListView: View {
         }
     }
 
-    /// 给 `ForEach` 使用的带下标 repo。
-    ///
-    /// SwiftUI `List` 本身会按可视区域懒创建 row；这里补一个 index 只用于计算短暂
-    /// stagger delay，让切分类后首屏 row 依次轻入场，滚动到新 row 时也能有渐进出现效果。
     /// 中栏内容状态签名，仅用于调试日志。
     ///
     /// 2026-06-19：这里不再挂到外层 `.id(...)`。
     /// 原先用这个 key 强制销毁重建 `contentBody`，从 Trending / Activity 回 Manage 时
     /// 会把中栏外壳、toolbar、列表 task 一起重挂，和 Manage selection 恢复叠加后形成
-    /// 明显卡顿。现在只保留内层 `List.id(viewModel.itemsRevision)` 控制真正需要的
-    /// 列表快照重建（排序/过滤后避免几千行逐个 move diff）。
+    /// 明显卡顿。现在内层表格按展示查询管理快照，外层交接只跟随加载、空态等状态。
     ///
     /// **HOM-46 性能补丁 #2（2026-06-02）**：移除 has-data 稳定态里的 selection / itemsRevision。
     /// - 之前包含 itemsRevision 会让"数据刷新"也触发外层 transition：
@@ -2035,124 +2029,53 @@ struct RepoListView: View {
 
     // MARK: - 列表主体
 
-    /// 统一的 Manage 列表（W12 PR-5：替代原 `listContent(_:)` + `multiSelectList(_:)` 两条路径）。
-    ///
-    /// 单选 / 多选共用同一份 `List + ForEach + plain Button + UnifiedRepoRow` 结构，与
-    /// TrendingView / WeeklyContentView / ActivityView 完全对齐：
-    /// - 不用 `List(selection:)` —— 它会强制绘制 macOS 系统蓝色选中底色，把自定义 `RepoRowSurface`
-    ///   的语言色 accent / 18% 底色 / 42% 描边完全压住，多选与 trending 视觉割裂的根因；
-    /// - 单选模式（store.isActive == false）：Button action 写 `selectedRepoID`，HomeView 监听
-    ///   该变化加载详情；
-    /// - 多选模式（store.isActive == true）：Button action 调 `store.toggle(snapshot)` 切换选中态；
-    ///   selectedRepoID 完全不动（对齐 Trending：退出多选后详情页保持），UnifiedRepoRow 的
-    ///   isSelected 由 store.contains 派生；
-    /// - 卡片视觉完全由 `UnifiedRepoRow.isSelected` 驱动（无 List 系统蓝），4 个分类长得一模一样。
+    /// 单选更新详情绑定，多选只更新批处理集合。外部定位卡片保持独立的排序和分页语义。
     private func unifiedListContent(_ selection: Binding<Int64?>) -> some View {
         let store = dependencies.manageMultiSelectionStore
         let loadedPinnedRepo = viewModel.temporaryPinnedRepo.flatMap { pinned in
             viewModel.items.first { $0.id == pinned.id }
         }
         let pinned = loadedPinnedRepo ?? viewModel.temporaryPinnedRepo
-        let indexedItems = viewModel.items.lazy.filter { $0.id != pinned?.id }.enumerated()
-            .map { IndexedRepo(index: $0.offset, repo: $0.element) }
-        let ids = [pinned?.id].compactMap { $0 } + indexedItems.map(\.id)
+        let rows = pinned.map { pin in [pin] + viewModel.items.filter { $0.id != pin.id } } ?? viewModel.items
+        let leadingCount = pinned == nil ? 0 : 1
         let query = viewModel.publishedListQuery ?? viewModel.listQuery
-        // ScrollViewReader 包装的目的（dong4j 2026-06-13）：
-        // 外部场景（命令面板 / SearchCenter 选中本地 repo，HomeView.openSearchCandidate
-        // 写 viewModel.selectedRepoID）必须能让列表滚到目标行，否则用户只看到详情区切了过去，
-        // 而列表里"被选中的那行"远在视口外，体感上像"啥也没发生"。
-        // 用 ForEach 行的 `.id(repo.id)` 作为 scroll anchor —— Repo.id 是 GitHub repo id，
-        // 全局唯一，不会与 trending / weekly / activity 的 id 域冲突。
-        return ScrollViewReader { proxy in
-            List {
-                if let pinned {
-                    // 搜索 / 外部定位的临时置顶卡片：只做定位跳转，不参与多选 toggle，
-                    // 也不参与分页计数（它是独立于 items 的临时行）。
-                    // 加载到正式行后仍保留此位置，普通列表过滤同一 ID，直至用户离开临时定位。
-                    Button {
-                        if store.isActive, loadedPinnedRepo != nil {
-                            store.toggle(.init(ghRepoId: pinned.id, owner: pinned.owner, name: pinned.name))
-                        } else {
-                            selection.wrappedValue = pinned.id
-                        }
-                    } label: {
-                        ManageRepoRowContent(
-                            repo: pinned,
-                            viewModel: viewModel,
-                            aiSummaryAvailability: aiSummaryAvailability,
-                            noteAvailability: noteAvailability,
-                            isSelected: store.isActive && loadedPinnedRepo != nil
-                                ? store.contains(ghRepoId: pinned.id)
-                                : selection.wrappedValue == pinned.id,
-                            selectionNamespace: store.isActive ? nil : selectionSpace
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .repoCardListRow(id: pinned.id, index: -1, animates: false)
-                    .contextMenu {
-                        repoContextMenu(for: pinned)
-                    }
-                }
-                ForEach(indexedItems) { item in
-                    let repo = item.repo
-                    Button {
-                        if store.isActive {
-                            // 多选模式：toggle 该行选中态。Repo.id == ghRepoId == GitHub ID 同一 Int64 域。
-                            store.toggle(SelectionSnapshot(
-                                ghRepoId: repo.id,
-                                owner: repo.owner,
-                                name: repo.name
-                            ))
-                        } else {
-                            selection.wrappedValue = repo.id
-                            // 点选普通列表卡片 = 离开「置顶定位」状态，清除临时置顶。
-                            viewModel.clearTemporaryPinnedRepo()
-                        }
-                    } label: {
-                        // 行级状态 / badge 由独立子 View 观察，避免任意 Health/OpenSSF 快照更新
-                        // 都让包含 toolbar、tint 与整棵 List 的 RepoListView 重新计算 body。
-                        ManageRepoRowContent(
-                            repo: repo,
-                            viewModel: viewModel,
-                            aiSummaryAvailability: aiSummaryAvailability,
-                            noteAvailability: noteAvailability,
-                            isSelected: store.isActive
-                                ? store.contains(ghRepoId: repo.id)
-                                : (selection.wrappedValue == repo.id),
-                            selectionNamespace: store.isActive ? nil : selectionSpace
-                        )
-                        .background {
-                            if item.index == 0 {
-                                Color.clear
-                                    .gettingStartedAnchor(.selectRepo)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    // HOM-201 P1-1（2026-06-14）：hover 500ms 后预拉 README，
-                    // softTtl 短路在 API 层做（命中 6h 内缓存不打 GitHub）。
-                    .readmePrefetch { [readmeAPI = dependencies.readmeAPI] in
-                        await readmeAPI.prefetch(for: repo)
-                    }
-                    .contextMenu {
-                        repoContextMenu(for: repo)
-                    }
-                    .repoCardListRow(id: repo.id, index: item.index, animates: !viewModel.skipListRowReveal)
-                }
+        // 每次外部打开都有独立 revision，同一仓库重复打开也应重新定位。
+        let request = viewModel.hasPendingRepoListScrollRequest ? selection.wrappedValue.map {
+            RepoCardTableScrollRequest(id: $0, revision: viewModel.repoListScrollRequestRevision)
+        } : nil
+        return RepoCardTable(
+            rows: rows, id: \.id, query: query,
+            selectedID: store.isActive ? nil : selection.wrappedValue,
+            temporaryLeadingID: pinned?.id, scrollRequest: request,
+            scrollToTopRevision: externalStarInboxScrollRequestRevision,
+            spotlightID: repoSelectionGuideActive ? rows.dropFirst(leadingCount).first?.id : nil,
+            animatesEntrance: !viewModel.skipListRowReveal,
+            pageIndex: { _, index in index - leadingCount },
+            selectionAccent: { RepoRowSelectionStyle.accent(for: $0.language) },
+            consumeScrollRequest: { viewModel.consumeSelectedRepoScroll(revision: $0.revision) == $0.id },
+            contextMenu: { AnyView(repoContextMenu(for: $0)) }
+        ) { repo in
+            let isTemporary = repo.id == pinned?.id
+            if store.isActive, !isTemporary || loadedPinnedRepo != nil {
+                store.toggle(.init(ghRepoId: repo.id, owner: repo.owner, name: repo.name))
+            } else {
+                selection.wrappedValue = repo.id
+                if !isTemporary { viewModel.clearTemporaryPinnedRepo() }
             }
-            .repoCardListViewport(
-                query: query, ids: ids, prioritizesExplicitScroll: viewModel.hasPendingRepoListScrollRequest,
-                temporaryLeadingID: pinned?.id
+        } content: { repo, _ in
+            let usesMultiSelection = store.isActive && (repo.id != pinned?.id || loadedPinnedRepo != nil)
+            ManageRepoRowContent(
+                repo: repo, viewModel: viewModel, aiSummaryAvailability: aiSummaryAvailability,
+                noteAvailability: noteAvailability,
+                isSelected: usesMultiSelection ? store.contains(ghRepoId: repo.id) : (selection.wrappedValue == repo.id)
             )
-            .linuxDoSourceBadges(for: ids)
+            .readmePrefetch(enabled: repo.id != pinned?.id) { [readmeAPI = dependencies.readmeAPI] in
+                await readmeAPI.prefetch(for: repo)
+            }
+        }
+            .linuxDoSourceBadges(for: rows.map(\.id))
             .automaticListPagination(
-                visibleItemCount: indexedItems.count,
+                visibleItemCount: rows.count - leadingCount,
                 loadedItemCount: viewModel.loadedListOffset,
                 hasMore: viewModel.hasMore && viewModel.publishedListQuery == viewModel.listQuery,
                 isLoading: viewModel.isAutomaticPaginationLoading,
@@ -2161,23 +2084,6 @@ struct RepoListView: View {
                 appendStatus: viewModel.appendFailed ? .failed : viewModel.isAppendingListPage ? .loading : .idle
             ) {
                 viewModel.loadMoreIfNeeded()
-            }
-            .listStyle(.inset)
-            // 透出底层 `DetailHeroTintBackground`；系统 List 默认实色底会盖住顶栏光晕。
-            .scrollContentBackground(.hidden)
-            .alternatingRowBackgrounds()
-            .onChange(of: externalStarInboxScrollRequestRevision) { _, _ in
-                // 临时定位卡片可能独立于分页列表存在，回顶必须定位实际第一行。
-                let firstRepoID: Int64?
-                if let pinned = viewModel.temporaryPinnedRepo {
-                    firstRepoID = pinned.id
-                } else {
-                    firstRepoID = viewModel.items.first?.id
-                }
-                guard let firstRepoID else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    proxy.scrollTo(firstRepoID, anchor: .top)
-                }
             }
             // 阅读状态 v2（2026-06-12）：订阅 .repoStatusDidChange，详情页改 status 后
             // HomeViewModel.statusMap 局部更新 → UnifiedRepoRow.readStatus 重渲染 → 角标即时刷新。
@@ -2227,28 +2133,6 @@ struct RepoListView: View {
                       phase == .openSSF || phase == .health || phase == .completed else { return }
                 await reloadVisibleBadgeCaches(forceReload: true)
             }
-            // 仅外部导航（SearchCenter / 命令面板）递增 revision；列表行点击不发请求，
-            // 避免 scrollTo(.center) 错位到下一卡片。使用 task(id:) 而不是监听 selection：
-            // 相同 repo 重复打开时 selection 不变；目标页加载导致 List 重建时，task 也会在
-            // 新实例挂载后执行，不会提前消费滚动意图。
-            .task(id: "\(viewModel.repoListScrollRequestRevision):\(viewModel.items.count):\(pinned?.id ?? 0)") {
-                let revision = viewModel.repoListScrollRequestRevision
-                guard viewModel.hasPendingRepoListScrollRequest else { return }
-                guard let id = selection.wrappedValue else { return }
-                // 目标可能是「已加载行」或「置顶卡片」；置顶卡片不在 items 里，也要能定位。
-                guard viewModel.items.contains(where: { $0.id == id })
-                        || viewModel.temporaryPinnedRepo?.id == id else { return }
-                await Task.yield()
-                guard !Task.isCancelled, viewModel.consumeSelectedRepoScroll(revision: revision) == id else { return }
-                if reduceMotion {
-                    proxy.scrollTo(id, anchor: .center)
-                } else {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(id, anchor: .center)
-                    }
-                }
-            }
-        }
     }
 
     @MainActor
@@ -3125,7 +3009,6 @@ private struct ManageRepoRowContent: View {
     let aiSummaryAvailability: RepoListAISummaryAvailability
     let noteAvailability: RepoListNoteAvailability
     let isSelected: Bool
-    var selectionNamespace: Namespace.ID? = nil
 
     @Environment(AppDependencies.self) private var dependencies
 
@@ -3155,8 +3038,7 @@ private struct ManageRepoRowContent: View {
             semanticHit: viewModel.semanticHit(for: repo.id),
             showLibraryBadge: !isKnowledgeLibraryList,
             hasAISummary: aiSummaryAvailability.contains(repo.id),
-            hasNote: noteAvailability.contains(repo.id),
-            selectionNamespace: selectionNamespace
+            hasNote: noteAvailability.contains(repo.id)
         )
     }
 
@@ -3402,15 +3284,4 @@ private struct GitHubStarListOAuthRestrictionSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
-}
-
-/// 带可见顺序的 repo 包装。
-///
-/// `id` 仍然来自 repo.id，保证 SwiftUI row identity 不受下标影响；index 只用于计算
-/// 入场 delay，避免排序后因为下标变化破坏选中 / 复用语义。
-private struct IndexedRepo: Identifiable {
-    let index: Int
-    let repo: Repo
-
-    var id: Int64 { repo.id }
 }

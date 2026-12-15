@@ -42,7 +42,6 @@
 import SwiftUI
 
 struct ActivityView: View {
-    @Namespace private var selectionSpace
     @State private var skillPageBudget = RepoSkillPageBudget()
 
     @Environment(AppDependencies.self) private var dependencies
@@ -309,23 +308,19 @@ struct ActivityView: View {
         isPublished: Bool
     ) -> some View {
         let visibleItems = globalFilteredItems(items)
-        List {
-            ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
-                Button {
-                    selectedItem = item
-                } label: {
-                    rowContent(for: item)
+        RepoCardTable(
+            rows: visibleItems, id: \.id, query: paginationIdentity, selectedID: selectedItem?.id,
+            selectionAccent: { item in
+                if let repo = item.repo, isUnifiedRowKind(item.kind) {
+                    return RepoRowSelectionStyle.accent(for: repo.language)
                 }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .repoCardListRow(id: item.id, index: index)
+                return item.accentColor
             }
+        ) { item in
+            selectedItem = item
+        } content: { item, _ in
+            rowContent(for: item)
         }
-        .listStyle(.inset)
-        .repoCardListViewport(query: paginationIdentity, ids: visibleItems.map(\.id))
-        .alternatingRowBackgrounds()
         .linuxDoSourceBadges(for: visibleItems.compactMap { $0.repo?.id })
         .automaticListPagination(
             visibleItemCount: visibleItems.count,
@@ -565,8 +560,7 @@ struct ActivityView: View {
                     isInLibrary: isInLibrary(repo.id),
                     openSSFScore: dependencies.openSSFScoreStore.badge(for: repo.id)
                 ).overlayingSessionStars(dependencies.starredRegistry),
-                isSelected: isSelected,
-                selectionNamespace: selectionSpace
+                isSelected: isSelected
             )
             // HOM-201 P1-1（2026-06-14）：activity 行 hover 500ms 后预拉 manage 表的 README，
             // active 详情走 loadInternal 同 manage 复用 `readmes` 表；softTtl 短路在 API 层做。
@@ -575,9 +569,7 @@ struct ActivityView: View {
             }
         } else {
             ActivityRowView(
-                item: item,
-                isSelected: isSelected,
-                selectionNamespace: selectionSpace
+                item: item, isSelected: isSelected
             )
         }
     }
@@ -792,13 +784,11 @@ struct ActivityView: View {
 private struct ActivityRowView: View {
     let item: ActivityItem
     let isSelected: Bool
-    let selectionNamespace: Namespace.ID
     @Environment(AppDependencies.self) private var dependencies
 
     var body: some View {
         // R-01 §3.1.1（2026-06-10 P1）：RepoListDensity 已删，直接渲染 card。
-        RepoRowSurface(isSelected: isSelected, accentColor: item.accentColor,
-                       selectionNamespace: selectionNamespace) {
+        RepoRowSurface(isSelected: isSelected, accentColor: item.accentColor) {
             card
         }
     }

@@ -45,7 +45,6 @@ import AppKit
 
 /// Explore Weekly 分类的内容视图。
 struct WeeklyContentView: View {
-    @Namespace private var selectionSpace
     @State private var skillPageBudget = RepoSkillPageBudget()
 
     /// 固定面板宽度，让胶囊换行与分段控件在切换筛选时保持同一布局。
@@ -647,62 +646,31 @@ struct WeeklyContentView: View {
         let multiStore = dependencies.weeklyMultiSelectionStore
         let visibleItems = globalFilteredItems(viewModel.items)
         let presentation = "weekly:\(viewModel.publishedPresentationQuery ?? ""):\(settings.skillScanFilterIdentity)"
-        return List {
-            ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, project in
-                Button {
-                    if multiStore.isActive {
-                        multiStore.toggle(SelectionSnapshot(
-                            ghRepoId: project.ghRepoId,
-                            owner: project.owner,
-                            name: project.name
-                        ))
-                    } else {
-                        selection.select(project)
-                    }
-                } label: {
-                    // R-01 v1.2 Phase B4（2026-06-10）：weekly row 切到 UnifiedRepoRow，
-                    // 与 manage / trending 视觉同款；周刊期号通过 `CardBadge.weeklyIssue`
-                    // 在 chip 行显示，星标 ✓ 由 `StarredRegistry` 驱动联动。
-                    UnifiedRepoRow(
-                        card: project.asCardData(
-                            registry: registry,
-                            isInLibrary: isInLibrary(project.ghRepoId),
-                            openSSFScore: dependencies.openSSFScoreStore.badge(for: project.ghRepoId)
-                        ),
-                        isSelected: multiStore.isActive
-                            ? multiStore.contains(ghRepoId: project.ghRepoId)
-                            : (selection.selectedItem?.id == project.id),
-                        selectionNamespace: multiStore.isActive ? nil : selectionSpace
-                    )
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                // HOM-201 P1-1（2026-06-14）：weekly 行 hover 500ms 后预拉 trending README，
-                // 与 trending 列表同款（weekly 详情走 loadTrending 命中 trending_readmes 表）。
-                .readmePrefetch { [readmeAPI = dependencies.readmeAPI, owner = project.owner, name = project.name] in
-                    await readmeAPI.prefetchTrending(owner: owner, repo: name)
-                }
-                .contextMenu {
-                    Button(action: { open(project.url) }) {
-                        Text("weekly.action.openRepo")
-                    }
-                    if let issueURL = project.weekly?.issueURL {
-                        Button(action: { open(issueURL) }) {
-                            Text("weekly.action.openIssue")
-                        }
-                    }
-                    Button(action: { copy(project.url.absoluteString) }) {
-                        Text("weekly.action.copyURL")
-                    }
-                }
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .repoCardListRow(id: project.id, index: index)
+        return RepoCardTable(
+            rows: visibleItems, id: \.id, query: presentation,
+            selectedID: multiStore.isActive ? nil : selection.selectedItem?.id,
+            selectionAccent: { RepoRowSelectionStyle.accent(for: $0.language) },
+            contextMenu: { AnyView(projectMenu($0)) }
+        ) { project in
+            if multiStore.isActive {
+                multiStore.toggle(.init(ghRepoId: project.ghRepoId, owner: project.owner, name: project.name))
+            } else {
+                selection.select(project)
+            }
+        } content: { project, _ in
+            UnifiedRepoRow(
+                card: project.asCardData(
+                    registry: registry,
+                    isInLibrary: isInLibrary(project.ghRepoId),
+                    openSSFScore: dependencies.openSSFScoreStore.badge(for: project.ghRepoId)
+                ),
+                isSelected: multiStore.isActive
+                    ? multiStore.contains(ghRepoId: project.ghRepoId) : selection.selectedItem?.id == project.id
+            )
+            .readmePrefetch { [readmeAPI = dependencies.readmeAPI, owner = project.owner, name = project.name] in
+                await readmeAPI.prefetchTrending(owner: owner, repo: name)
             }
         }
-        .repoCardListViewport(query: presentation, ids: visibleItems.map(\.id))
-        .listStyle(.inset)
-        .alternatingRowBackgrounds()
         .linuxDoSourceBadges(for: visibleItems.map(\.ghRepoId))
         .automaticListPagination(
             visibleItemCount: visibleItems.count,
@@ -743,6 +711,21 @@ struct WeeklyContentView: View {
             async let openSSF: Void = dependencies.openSSFScoreStore.loadCachedScores(for: repoIDs)
             async let health: Void = dependencies.repoHealthStore.loadCachedSnapshots(for: repoIDs)
             _ = await (wiki, openSSF, health)
+        }
+    }
+
+    @ViewBuilder
+    private func projectMenu(_ project: WeeklyFeedItem) -> some View {
+        Button(action: { open(project.url) }) {
+            Text("weekly.action.openRepo")
+        }
+        if let issueURL = project.weekly?.issueURL {
+            Button(action: { open(issueURL) }) {
+                Text("weekly.action.openIssue")
+            }
+        }
+        Button(action: { copy(project.url.absoluteString) }) {
+            Text("weekly.action.copyURL")
         }
     }
 

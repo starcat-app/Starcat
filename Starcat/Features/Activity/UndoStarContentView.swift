@@ -116,7 +116,6 @@ final class UndoStarViewModel {
 // MARK: - UndoStarContentView
 
 struct UndoStarContentView: View {
-    @Namespace private var selectionSpace
     @Environment(AppDependencies.self) private var dependencies
     @Environment(AuthSession.self) private var authSession
     @Environment(\.starcatReduceMotion) private var reduceMotion
@@ -371,41 +370,24 @@ struct UndoStarContentView: View {
         let store = dependencies.undoStarMultiSelectionStore
         let identity = "undo-star:\(viewModel.loadedSortOption?.rawValue ?? ""):\(viewModel.quickSearchQuery)"
         let savedLimit = scrollPositions?.visibleLimit(for: identity, scope: scrollScope) ?? 0
-        let rows = records.prefix(max(viewModel.visibleLimit, savedLimit))
-        return List {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, record in
-                let isStarring = starringRepoIDs.contains(record.ghRepoId)
-                Button {
-                    if store.isActive {
-                        store.toggle(SelectionSnapshot(
-                            ghRepoId: record.ghRepoId,
-                            owner: record.owner,
-                            name: record.name
-                        ))
-                    } else {
-                        selectRecord(record)
-                    }
-                } label: {
-                    UnifiedRepoRow(
-                        card: record.asCardData(isStarring: isStarring),
-                        isSelected: store.isActive
-                            ? store.contains(ghRepoId: record.ghRepoId)
-                            : (selectedRecord?.ghRepoId == record.ghRepoId),
-                        selectionNamespace: store.isActive ? nil : selectionSpace
-                    )
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .repoCardListRow(id: record.id, index: index)
-                // 这里先走详情页 Star，后续可加行尾 Star 按钮）
+        let rows = Array(records.prefix(max(viewModel.visibleLimit, savedLimit)))
+        return RepoCardTable(
+            rows: rows, id: \.id, query: identity,
+            selectedID: store.isActive ? nil : selectedRecord?.ghRepoId,
+            selectionAccent: { RepoRowSelectionStyle.accent(for: $0.language) }
+        ) { record in
+            if store.isActive {
+                store.toggle(.init(ghRepoId: record.ghRepoId, owner: record.owner, name: record.name))
+            } else {
+                selectRecord(record)
             }
+        } content: { record, _ in
+            UnifiedRepoRow(
+                card: record.asCardData(isStarring: starringRepoIDs.contains(record.ghRepoId)),
+                isSelected: store.isActive
+                    ? store.contains(ghRepoId: record.ghRepoId) : selectedRecord?.ghRepoId == record.ghRepoId
+            )
         }
-        .listStyle(.inset)
-        .repoCardListViewport(query: identity, ids: rows.map(\.id))
-        .alternatingRowBackgrounds()
-        .scrollContentBackground(.hidden)
         .linuxDoSourceBadges(for: rows.map(\.ghRepoId))
         .automaticListPagination(
             visibleItemCount: rows.count,

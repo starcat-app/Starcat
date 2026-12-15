@@ -16,7 +16,6 @@ struct RecommendationHistoryListView: View {
     @Environment(\.starcatReduceMotion) private var reduceMotion
     @State private var quickSearchDraft = ""
     @State private var isQuickSearchExpanded = false
-    @Namespace private var selectionNamespace
 
     private var store: DailyRecommendationStore { dependencies.dailyRecommendationStore }
     private var accountID: Int64? {
@@ -115,27 +114,17 @@ struct RecommendationHistoryListView: View {
     private var historyList: some View {
         let rows = model.rows
         let presentationQuery = "recommendation:\(model.paginationIdentity)"
-        return List {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, entry in
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
-                        model.selectedID = entry.id
-                    }
-                } label: {
-                    row(entry)
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .contextMenu { feedbackActions(entry) }
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .repoCardListRow(id: entry.id, index: index)
+        return RepoCardTable(
+            rows: rows, id: \.id, query: "recommendation:\(scope):\(model.publishedQuery)",
+            selectedID: model.selectedID, selectionAccent: { RepoRowSelectionStyle.accent(for: $0.item?.language) },
+            contextMenu: { AnyView(feedbackActions($0)) }
+        ) { entry in
+            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
+                model.selectedID = entry.id
             }
+        } content: { entry, _ in
+            row(entry)
         }
-        .listStyle(.inset)
-        .alternatingRowBackgrounds()
-        .scrollContentBackground(.hidden)
-        .repoCardListViewport(query: "recommendation:\(scope):\(model.publishedQuery)", ids: rows.map(\.id))
         .linuxDoSourceBadges(for: rows.compactMap { $0.item?.repoID })
         .automaticListPagination(
             visibleItemCount: rows.count, loadedItemCount: rows.count,
@@ -153,11 +142,10 @@ struct RecommendationHistoryListView: View {
                     footerMetadata: entry.feedback(starredIDs: dependencies.starredRegistry.ids) == .dismissed
                         ? RepoCardInlineMetadata(systemImage: "hand.thumbsdown", text: String.l10n("recommendations.history.dismissed")) : nil
                 ),
-                isSelected: model.selectedID == entry.id,
-                selectionNamespace: selectionNamespace
+                isSelected: model.selectedID == entry.id
             )
         } else {
-            RepoRowSurface(isSelected: model.selectedID == entry.id, selectionNamespace: selectionNamespace) {
+            RepoRowSurface(isSelected: model.selectedID == entry.id) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("recommendations.history.unavailable").font(.subheadline.weight(.semibold))
                     Text("#\(entry.id)").font(.caption).foregroundStyle(.secondary)

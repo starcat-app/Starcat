@@ -33,7 +33,6 @@ extension EnvironmentValues {
 }
 
 struct TrendingView: View {
-    @Namespace private var selectionSpace
 
     /// "为你推荐"卡片开关。暂时关闭（dong4j 2026-06-01），需要时改回 true 即可。
     private static let showsRecommendations = false
@@ -573,89 +572,47 @@ struct TrendingView: View {
         wikiAvailabilityMap = snapshot
     }
 
-    /// 单选列表使用手动 selection，而不是 `List(selection:)`。
-    ///
-    /// 原因（与 Manage `RepoListView.listContent(_:)` 对齐）：`List(selection:)` 会强制
-    /// 绘制 macOS 系统蓝色选中底色，把 `RepoRowSurface` 自定义的语言色 accent bar /
-    /// 轻 accent 底 / 细 accent 边框完全压住，导致两个列表视觉割裂。改用 plain Button
-    /// 写 `selectedRepoID`，仍触发 HomeView 的 `.onChange(of: selectedRepoID)` 加载详情，
-    /// 选中外观完全交给 `UnifiedRepoRow.isSelected` 驱动。
-    ///
-    /// **R-01 v1.2 Phase B2（2026-06-10）**：row 视图从 `TrendingRepoRowView` 切到
-    /// `UnifiedRepoRow(card:isSelected:)`，与 Manage / Weekly / Activity-repo-backed
-    /// 共用同一份卡片骨架。`StarredRegistry.contains(ghRepoId:)` 自动驱动 row 上的 ✓
-    /// 标记：用户在详情页 star / unstar 后无需手动 reload，registry 是 `@Observable`，
-    /// SwiftUI 会重新调用 `repo.asCardData(registry:)` 让 row 同步刷新。
+    /// 表格路由选择，详情仍监听 `selectedRepoID`，卡片星标由会话 registry 提供。
     private var contentView: some View {
         let filteredRepos = viewModel.displayedRepos
-        // 分页切片已由 ViewModel 维护（对齐 Weekly），View 不再 prefix。
-        let visibleRepos = Array(filteredRepos.enumerated())
         let query = "trending:\(viewModel.publishedPresentationQuery ?? "")"
-
-        return List {
-            // "为你推荐"卡片暂时隐藏（dong4j 2026-06-01）：当前推荐质量还不稳定，先关掉。
-            // 重新启用：把 showsRecommendations 改回 true 即可，逻辑与 UI 均保留。
-            if Self.showsRecommendations, !viewModel.recommendedRepos.isEmpty {
-                personalizedSection
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+        let store = dependencies.trendingMultiSelectionStore
+        let hasRecommendations = Self.showsRecommendations && !viewModel.recommendedRepos.isEmpty
+        let leading: [TrendingTableRow] = hasRecommendations ? [.recommendations] : []
+        let rows = leading + filteredRepos.map(TrendingTableRow.repository)
+        return RepoCardTable(
+            rows: rows, id: \.id, query: query,
+            selectedID: store.isActive ? nil : selectedRepoID.map(TrendingTableRow.ID.repository),
+            pageIndex: { _, index in index - leading.count },
+            isGroupRow: { $0.repo == nil },
+            selectionAccent: { RepoRowSelectionStyle.accent(for: $0.repo?.language) }
+        ) { row in
+            guard let repo = row.repo else { return }
+            if store.isActive {
+                store.toggle(.init(ghRepoId: repo.ghRepoId, owner: repo.owner, name: repo.name))
+            } else {
+                selectedRepoID = repo.id
             }
-
-            // Trending 列表：plain Button 包裹 UnifiedRepoRow，点击写 selectedRepoID。
-            // 不用 `.tag(repo.id)`，selection 完全由 isSelected 入参驱动。
-            //
-            // 关键：**不**给 List 加 `.id(viewModel.reposRevision)`！
-            // 给 List 绑定 id 会强制销毁重建整个 List 视图树，
-            // 让 stars/forks 等数值字段变化也触发"全量重建"，导致用户感知"列表又重新加载了一次"。
-            // 现在让 SwiftUI 走 ForEach + Identifiable 的天然 diff：
-            // - 同 fullName 的 row 留在原地，stars 数等字段 in-place 更新（无动画）
-            // - 新增/删除/换序的 row 才有动画（由 row reveal 处理）
-            ForEach(visibleRepos, id: \.element.id) { index, repo in
-                // W12 PR-4：多选模式下点击行 toggle 选中，否则进入详情页。
-                // 多选 store 由 AppDependencies 注入；isActive 由 toolbar 多选按钮控制。
-                let store = dependencies.trendingMultiSelectionStore
-                Button {
-                    if store.isActive {
-                        store.toggle(SelectionSnapshot(
-                            ghRepoId: repo.ghRepoId,
-                            owner: repo.owner,
-                            name: repo.name
-                        ))
-                    } else {
-                        selectedRepoID = repo.id
-                    }
-                } label: {
-                    UnifiedRepoRow(
-                        card: repo.asCardData(
-                            registry: dependencies.starredRegistry,
-                            isInLibrary: isInLibrary(repo.ghRepoId),
-                            openSSFScore: dependencies.openSSFScoreStore.badge(for: repo.ghRepoId)
-                        ),
-                        isSelected: store.isActive
-                            ? store.contains(ghRepoId: repo.ghRepoId)
-                            : (selectedRepoID == repo.id),
-                        selectionNamespace: store.isActive ? nil : selectionSpace
-                    )
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .repoCardListRow(id: repo.id, index: index)
-                // HOM-201 P1-1（2026-06-14）：hover 500ms 后预拉 trending README，
-                // softTtl 短路在 API 层做（命中 6h 内 trending 缓存不打 GitHub；
-                // P1-4 让详情页 loadTrending 也用 softTtl,整条路径闭环）。
+        } content: { row, _ in
+            if let repo = row.repo {
+                UnifiedRepoRow(
+                    card: repo.asCardData(
+                        registry: dependencies.starredRegistry,
+                        isInLibrary: isInLibrary(repo.ghRepoId),
+                        openSSFScore: dependencies.openSSFScoreStore.badge(for: repo.ghRepoId)
+                    ),
+                    isSelected: store.isActive ? store.contains(ghRepoId: repo.ghRepoId) : selectedRepoID == repo.id
+                )
                 .readmePrefetch { [readmeAPI = dependencies.readmeAPI, owner = repo.owner, name = repo.name] in
                     await readmeAPI.prefetchTrending(owner: owner, repo: name)
                 }
+            } else {
+                personalizedSection
             }
         }
-        .listStyle(.inset)
-        .repoCardListViewport(query: query, ids: filteredRepos.map(\.id))
-        .alternatingRowBackgrounds()
-        .linuxDoSourceBadges(for: visibleRepos.map { $0.element.ghRepoId })
+        .linuxDoSourceBadges(for: filteredRepos.map(\.ghRepoId))
         .automaticListPagination(
-            visibleItemCount: visibleRepos.count,
+            visibleItemCount: filteredRepos.count,
             loadedItemCount: viewModel.visibleLimit,
             hasMore: viewModel.hasPublishedCurrentQuery && viewModel.hasMore,
             isLoading: viewModel.isLoading,
@@ -783,6 +740,24 @@ struct TrendingView: View {
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
+
+/// 保留暂时隐藏的推荐区在原滚动区域内，仓库页索引从第一张实际卡片开始。
+private enum TrendingTableRow {
+    enum ID: Hashable {
+        case recommendations
+        case repository(String)
+    }
+
+    case recommendations
+    case repository(TrendingRepo)
+
+    var repo: TrendingRepo? {
+        if case .repository(let repo) = self { return repo }
+        return nil
+    }
+
+    var id: ID { repo.map { .repository($0.id) } ?? .recommendations }
 }
 
 // MARK: - TrendingRepoCard 已删除（R-01 v1.2 Phase B2，2026-06-10）

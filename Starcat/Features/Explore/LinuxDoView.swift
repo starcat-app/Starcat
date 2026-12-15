@@ -8,7 +8,6 @@
 import SwiftUI
 
 struct LinuxDoView: View {
-    @Namespace private var selectionSpace
     let store: LinuxDoStore
     let model: LinuxDoListModel
     @Binding var selectedRepoID: Int64?
@@ -169,39 +168,29 @@ struct LinuxDoView: View {
         let rows = model.rows
         let request = model.request
         let presentation = "linuxdo:\(request?.presentationID ?? 0)"
-        return List {
-            ForEach(Array(rows.enumerated()), id: \.element.repoID) { index, repo in
-                Button {
-                    if selection.isActive {
-                        selection.toggle(SelectionSnapshot(ghRepoId: repo.repoID, owner: repo.owner, name: repo.name))
-                    } else {
-                        selectedRepoID = repo.repoID
-                        selectedRepo = repo
-                    }
-                } label: {
-                    UnifiedRepoRow(
-                        card: repo.asCardData(
-                            registry: dependencies.starredRegistry,
-                            isInLibrary: model.libraryStates[repo.repoID] == .inLibrary,
-                            openSSFScore: dependencies.openSSFScoreStore.badge(for: repo.repoID),
-                            healthBadge: dependencies.repoHealthStore.badge(for: repo.repoID)
-                        ),
-                        isSelected: selection.isActive ? selection.contains(ghRepoId: repo.repoID) : selectedRepoID == repo.repoID,
-                        selectionNamespace: selection.isActive ? nil : selectionSpace,
-                        linuxDoBadgeSource: LinuxDoListModel.badgeSource
-                    )
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .repoCardListRow(id: repo.repoID, index: index)
+        return RepoCardTable(
+            rows: rows, id: \.repoID, query: presentation,
+            selectedID: selection.isActive ? nil : selectedRepoID,
+            selectionAccent: { RepoRowSelectionStyle.accent(for: $0.language) }
+        ) { repo in
+            if selection.isActive {
+                selection.toggle(.init(ghRepoId: repo.repoID, owner: repo.owner, name: repo.name))
+            } else {
+                selectedRepoID = repo.repoID
+                selectedRepo = repo
             }
+        } content: { repo, _ in
+            UnifiedRepoRow(
+                card: repo.asCardData(
+                    registry: dependencies.starredRegistry,
+                    isInLibrary: model.libraryStates[repo.repoID] == .inLibrary,
+                    openSSFScore: dependencies.openSSFScoreStore.badge(for: repo.repoID),
+                    healthBadge: dependencies.repoHealthStore.badge(for: repo.repoID)
+                ),
+                isSelected: selection.isActive ? selection.contains(ghRepoId: repo.repoID) : selectedRepoID == repo.repoID,
+                linuxDoBadgeSource: LinuxDoListModel.badgeSource
+            )
         }
-        .repoCardListViewport(query: presentation, ids: rows.map(\.repoID))
-        .listStyle(.inset)
-        .alternatingRowBackgrounds()
-        .scrollContentBackground(.hidden)
         .automaticListPagination(
             visibleItemCount: rows.count,
             loadedItemCount: rows.count,

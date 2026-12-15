@@ -193,7 +193,6 @@ struct ExploreView: View {
 }
 
 private struct ExploreDiscoveryListView: View {
-    @Namespace private var selectionSpace
     @State private var skillPageBudget = RepoSkillPageBudget()
 
     let viewModel: ExploreDiscoveryViewModel
@@ -460,49 +459,33 @@ private struct ExploreDiscoveryListView: View {
 
     private func repoList(_ repos: [DiscoveryRepoDTO]) -> some View {
         let store = exploreStore
-        let indexedRepos = indexedRepos(for: repos)
+        let rows = globalFilteredRepos(repos)
         let presentation = "discovery:\(queryIdentity):\(settings.skillScanFilterIdentity)"
-        return List {
-            ForEach(indexedRepos) { item in
-                let repo = item.repo
-                Button {
-                    if store.isActive {
-                        store.toggle(SelectionSnapshot(
-                            ghRepoId: repo.repoID,
-                            owner: repo.owner,
-                            name: repo.name
-                        ))
-                    } else {
-                        selectedRepoID = repo.repoID
-                        selectedRepo = repo
-                    }
-                } label: {
-                    UnifiedRepoRow(
-                        card: repo.asCardData(
-                            registry: dependencies.starredRegistry,
-                            isInLibrary: isInLibrary(repo.repoID),
-                            footerMetadata: footerMetadata(for: repo),
-                            openSSFScore: dependencies.openSSFScoreStore.badge(for: repo.repoID)
-                        ),
-                        isSelected: store.isActive
-                            ? store.contains(ghRepoId: repo.repoID)
-                            : (selectedRepoID == repo.repoID),
-                        selectionNamespace: store.isActive ? nil : selectionSpace
-                    )
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .repoCardListRow(id: repo.repoID, index: item.index)
+        return RepoCardTable(
+            rows: rows, id: \.repoID, query: presentation,
+            selectedID: store.isActive ? nil : selectedRepoID,
+            selectionAccent: { RepoRowSelectionStyle.accent(for: $0.language) }
+        ) { repo in
+            if store.isActive {
+                store.toggle(.init(ghRepoId: repo.repoID, owner: repo.owner, name: repo.name))
+            } else {
+                selectedRepoID = repo.repoID
+                selectedRepo = repo
             }
+        } content: { repo, _ in
+            UnifiedRepoRow(
+                card: repo.asCardData(
+                    registry: dependencies.starredRegistry,
+                    isInLibrary: isInLibrary(repo.repoID),
+                    footerMetadata: footerMetadata(for: repo),
+                    openSSFScore: dependencies.openSSFScoreStore.badge(for: repo.repoID)
+                ),
+                isSelected: store.isActive ? store.contains(ghRepoId: repo.repoID) : selectedRepoID == repo.repoID
+            )
         }
-        .listStyle(.inset)
-        .repoCardListViewport(query: presentation, ids: indexedRepos.map { $0.repo.repoID })
-        .alternatingRowBackgrounds()
-        .linuxDoSourceBadges(for: indexedRepos.map { $0.repo.repoID })
+        .linuxDoSourceBadges(for: rows.map(\.repoID))
         .automaticListPagination(
-            visibleItemCount: indexedRepos.count,
+            visibleItemCount: rows.count,
             loadedItemCount: viewModel.repos.count,
             hasMore: hasPublishedCurrentQuery && viewModel.nextPage != nil,
             // SWR 刷新保留可浏览的本地快照，只有首次加载占用分页入口。
@@ -523,8 +506,7 @@ private struct ExploreDiscoveryListView: View {
                 licenseFilter: settings.licenseFilter
             )
         }
-        .scrollContentBackground(.hidden)
-        .onChange(of: indexedRepos.map(\.id)) {
+        .onChange(of: rows.map(\.repoID)) {
             guard settings.repoCardNeedsLocalFiltering else { return }
             applySelectionPolicy()
             reportRepoCount()
@@ -631,12 +613,6 @@ private struct ExploreDiscoveryListView: View {
             return RepoCardInlineMetadata(systemImage: "star", text: .l10n("explore.discoverySignal.popular"))
         }
         return nil
-    }
-
-    private func indexedRepos(for repos: [DiscoveryRepoDTO]) -> [IndexedDiscoveryRepo] {
-        globalFilteredRepos(repos)
-            .enumerated()
-            .map { IndexedDiscoveryRepo(index: $0.offset, repo: $0.element) }
     }
 
     private func globalFilteredRepos(_ repos: [DiscoveryRepoDTO]) -> [DiscoveryRepoDTO] {
@@ -805,7 +781,7 @@ private struct ExploreDiscoveryListView: View {
         for _ in 0..<20 {
             guard !Task.isCancelled, settings.skillFilter != .any, !viewModel.isLoading,
                   ListPaginationPolicy.shouldFillVisibleWindow(
-                    visibleItemCount: indexedRepos(for: viewModel.repos).count,
+                    visibleItemCount: globalFilteredRepos(viewModel.repos).count,
                     hasMore: viewModel.nextPage != nil
                   ) else { return }
             guard skillPageBudget.claim(scope: "\(skillScanScope):\(dependencies.repoSkillStore.paginationRevision)") else { return }
@@ -826,13 +802,6 @@ private struct ExploreDiscoveryListView: View {
         guard let summary = viewModel.latestSummary else { return }
         dependencies.exploreCatalogStore.apply(summary)
     }
-}
-
-private struct IndexedDiscoveryRepo: Identifiable {
-    let index: Int
-    let repo: DiscoveryRepoDTO
-
-    var id: Int64 { repo.repoID }
 }
 
 private struct ExploreEmptyState: View {
