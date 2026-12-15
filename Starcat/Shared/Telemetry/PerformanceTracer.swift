@@ -51,6 +51,7 @@ enum PerformanceSpan: Sendable {
 enum PerformanceEvent: Sendable {
     case startupRequested
     case startupWindowMounted
+    case startupSplashEffectsStarted
     case startupSplashCompleted
     case startupWorkspaceAvailable
     case settingsWindowRequested
@@ -202,6 +203,8 @@ final class PerformanceTracer: @unchecked Sendable {
             return "app.startup.requested"
         case .startupWindowMounted:
             return "app.startup.window_mounted"
+        case .startupSplashEffectsStarted:
+            return "app.startup.splash_effects_started"
         case .startupSplashCompleted:
             return "app.startup.splash_completed"
         case .startupWorkspaceAvailable:

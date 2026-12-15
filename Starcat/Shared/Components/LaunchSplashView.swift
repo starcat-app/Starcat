@@ -26,6 +26,7 @@
 
 import SwiftUI
 import AppKit
+import QuartzCore
 
 // MARK: - Timing
 
@@ -105,6 +106,7 @@ struct LaunchSplashContainer<Content: View>: View {
 
     /// 测试 host 直接跳过；正常冷启动从 true 开始，`.task` 结束后置 false。
     @State private var isSplashVisible = !TestEnvironment.isRunning
+    @State private var didRefreshSplash = false
     @State private var splashMountedAt: ContinuousClock.Instant?
     /// splash 时序是否已跑完（与 overlay 是否可见解耦，供 onboarding 单独监听）。
     @State private var splashSequenceFinished = TestEnvironment.isRunning
@@ -125,10 +127,14 @@ struct LaunchSplashContainer<Content: View>: View {
 
     var body: some View {
         ZStack {
-            obscuredMainContent
+            // 三栏首次布局会抢占品牌遮罩的绘制周期。退场仍按原时序执行，
+            // 即使窗口不可见、没有收到刷新回调，也能正常进入主界面。
+            if didRefreshSplash || !isSplashVisible {
+                obscuredMainContent
+            }
 
             if isSplashVisible {
-                LaunchSplashView()
+                LaunchSplashView { didRefreshSplash = true }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea(.container, edges: .all)
                     .transition(
@@ -427,13 +433,29 @@ struct LaunchSplashContainer<Content: View>: View {
 
 /// 启动过渡视觉层（纯展示，时序由 `LaunchSplashContainer` 控制）。
 struct LaunchSplashView: View {
+    private let onInitialRefresh: @MainActor () -> Void
+
+    init(onInitialRefresh: @escaping @MainActor () -> Void = {}) {
+        self.onInitialRefresh = onInitialRefresh
+    }
+
 
     @Environment(\.starcatReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
-    /// 分阶段揭示：hidden → icon → text → complete
-    @State private var revealPhase = RevealPhase.hidden
+    /// 首帧先露出图标，后续显示周期再启动装饰与文字入场。
+    @State private var revealPhase = RevealPhase.initial
     @State private var glowDrift = false
+
+    /// 直接读取当前渠道的包内图标，避免首帧同步查询 IconServices。
+    @MainActor private static let bundledIcon: NSImage = {
+        if let iconFile = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+           let url = Bundle.main.url(forResource: (iconFile as NSString).deletingPathExtension, withExtension: "icns"),
+           let image = NSImage(contentsOf: url) {
+            return image
+        }
+        return DockIconStyle.originalImage
+    }()
 
     /// 与 About 页品牌区同源的金色，保持 Starcat 视觉一致性。
     private let starGold = Color(red: 1.0, green: 0.74, blue: 0.28)
@@ -455,16 +477,21 @@ struct LaunchSplashView: View {
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
 
-            splashDotsFlowBackground
-                .opacity(splashDotsOverlayOpacity)
-                .ignoresSafeArea()
+            Group {
+                if revealPhase >= .icon {
+                    splashDotsFlowBackground
+                        .opacity(splashDotsOverlayOpacity)
+                        .ignoresSafeArea()
 
-            brandGlowLayer
+                    brandGlowLayer
+                        .onAppear { glowDrift = !reduceMotion }
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: revealPhase >= .icon)
 
             VStack(spacing: 16) {
                 appIcon
-                    .scaleEffect(revealPhase >= .icon ? 1 : 0.76)
-                    .opacity(revealPhase >= .icon ? 1 : 0)
+                    .scaleEffect(reduceMotion || revealPhase >= .icon ? 1 : 0.76)
 
                 VStack(spacing: 7) {
                     Text("Starcat")
@@ -478,14 +505,25 @@ struct LaunchSplashView: View {
                         .lineSpacing(2)
                         .frame(maxWidth: 320)
                 }
-                .opacity(revealPhase >= .text ? 1 : 0)
-                .offset(y: revealPhase >= .text ? 0 : 10)
+                .opacity(reduceMotion || revealPhase >= .text ? 1 : 0)
+                .offset(y: reduceMotion || revealPhase >= .text ? 0 : 10)
             }
             .padding(.horizontal, 40)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(true)
-        .onAppear { runEntranceSequence() }
+        .background { LaunchSplashDisplayRefresh(onReady: runEntranceSequence) }
+        .task(id: revealPhase >= .icon) {
+            guard !reduceMotion, revealPhase == .icon else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+            } catch {
+                return
+            }
+            withAnimation(.easeOut(duration: 0.42)) {
+                revealPhase = .text
+            }
+        }
     }
 
     // MARK: - Subviews
@@ -521,7 +559,7 @@ struct LaunchSplashView: View {
     }
 
     private var appIcon: some View {
-        Image(nsImage: DockIconStyle.originalImage)
+        Image(nsImage: Self.bundledIcon)
             .resizable()
             .aspectRatio(contentMode: .fit)
             .frame(width: 96, height: 90)
@@ -579,24 +617,15 @@ struct LaunchSplashView: View {
     // MARK: - Entrance
 
     private func runEntranceSequence() {
+        PerformanceTracer.shared.mark(.startupSplashEffectsStarted)
+        onInitialRefresh()
         if reduceMotion {
-            revealPhase = .complete
+            revealPhase = .text
             return
         }
 
-        glowDrift = true
-
         withAnimation(.spring(response: 0.62, dampingFraction: 0.78)) {
             revealPhase = .icon
-        }
-
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(180))
-            withAnimation(.easeOut(duration: 0.42)) {
-                revealPhase = .text
-            }
-            try? await Task.sleep(for: .milliseconds(320))
-            revealPhase = .complete
         }
     }
 }
@@ -604,13 +633,64 @@ struct LaunchSplashView: View {
 // MARK: - Reveal Phase
 
 private enum RevealPhase: Int, Comparable {
-    case hidden = 0
+    case initial = 0
     case icon = 1
     case text = 2
-    case complete = 3
 
     static func < (lhs: RevealPhase, rhs: RevealPhase) -> Bool {
         lhs.rawValue < rhs.rawValue
+    }
+}
+
+/// 让简单遮罩先有一次随屏幕刷新的绘制机会，再挂载装饰层。数据库与退出时序独立，
+/// 因此最小化、锁屏或显示器休眠都不会阻塞启动完成。
+private struct LaunchSplashDisplayRefresh: NSViewRepresentable {
+    var onReady: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> RefreshView {
+        let view = RefreshView()
+        view.onReady = onReady
+        return view
+    }
+
+    func updateNSView(_ view: RefreshView, context: Context) {
+        view.onReady = onReady
+    }
+
+    static func dismantleNSView(_ view: RefreshView, coordinator: ()) {
+        view.stop()
+    }
+
+    final class RefreshView: NSView {
+        var onReady: (@MainActor () -> Void)?
+        private var refreshLink: CADisplayLink?
+        private var didObserveRefresh = false
+        private var didStartEffects = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil, !didStartEffects else { return }
+            didObserveRefresh = false
+            let link = displayLink(target: self, selector: #selector(didRefresh(_:)))
+            refreshLink = link
+            link.add(to: .main, forMode: .common)
+        }
+
+        func stop() {
+            refreshLink?.invalidate()
+            refreshLink = nil
+        }
+
+        @objc private func didRefresh(_ link: CADisplayLink) {
+            if !didObserveRefresh {
+                didObserveRefresh = true
+                return
+            }
+            stop()
+            didStartEffects = true
+            onReady?()
+        }
     }
 }
 

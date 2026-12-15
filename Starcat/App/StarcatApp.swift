@@ -71,7 +71,10 @@ struct StarcatApp: App {
         Self.bootstrap()
         databasePreparation = Task.detached(priority: .userInitiated) {
             Self.checkSecureStorage()
-            return try AppDependencies.openStartupDatabase()
+            let database = try AppDependencies.openStartupDatabase()
+            // 首帧使用包内图标。依赖与头像开始使用 Kingfisher 前，后台已完成缓存配置。
+            ImageCachePerformanceConfiguration.configureDefault()
+            return database
         }
     }
 
@@ -80,9 +83,12 @@ struct StarcatApp: App {
         guard dependencies == nil, startupError == nil else { return }
         let preparation = await databasePreparation.result
         guard dependencies == nil, startupError == nil else { return }
+        defer { StarcatMCPTLSLegacyCleanup.schedule() }
         let startupDiagnostic = DiagnosticOperation(category: "startup", name: "appDependencies")
         switch preparation {
         case .success(let database):
+            // Runtime 的旧键先于工作台与 Settings 装配迁移，启动遮罩可以先挂载。
+            ExternalAgentRuntimePreferences.migrateLegacyDefaults()
             let resolvedDependencies = DiagnosticContext.$current.withValue(startupDiagnostic) {
                 AppDependencies(database: database)
             }
@@ -423,20 +429,7 @@ struct StarcatApp: App {
         // `Starcat/Core/Settings/LocalizedBundle.swift` 顶部注释。
         LocalizedBundle.install()
 
-        // Kingfisher 默认内存上限是物理内存的 1/4、磁盘无限；在大量仓库头像场景下
-        // 会用远超 UI 所需的常驻空间。这里保留较大的磁盘热缓存，同时约束内存峰值。
-        ImageCachePerformanceConfiguration.configureDefault()
-
-        // 外部 Runtime 已从 Debug POC 转为 Direct 正式能力。必须在任何 @AppStorage
-        // 初始化前迁移旧键，避免升级后看似自动回退内置 Loop、实际丢失用户选择。
-        ExternalAgentRuntimePreferences.migrateLegacyDefaults()
-
         AppLog.general.info("Starcat starting (bundle=\(AppConstants.bundleIdentifier, privacy: .public))")
-
-        // 旧 MCP TLS identity 会持续往登录钥匙串堆积证书；v1.9.7 起不再生成，
-        // 但升级用户机器上的存量没有其它入口能回收。调度器内部会在测试 host no-op。
-        StarcatMCPTLSLegacyCleanup.schedule()
-
         AppLog.general.info("Starcat bootstrap complete")
     }
 
