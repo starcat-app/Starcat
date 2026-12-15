@@ -152,7 +152,8 @@ struct ProductionList: View {
                 .padding(8)
             }
             RepoCardTable(
-                rows: rows, id: \.id, query: model.query, selectedID: multiple ? nil : model.selected,
+                rows: rows, id: \.id, query: model.query, rowsRevision: 0,
+                selectedID: multiple ? nil : model.selected,
                 selectionAccent: { RepoRowSelectionStyle.accent(for: $0.language) }
             ) { card in
                 if multiple {
@@ -161,7 +162,9 @@ struct ProductionList: View {
                     model.selected = card.id
                 }
             } content: { card, index in
-                let row = UnifiedRepoRow(card: model.row(index), isSelected: multiple ? checked.contains(card.id) : model.selected == card.id)
+                let row = UnifiedRepoRow(
+                    card: model.row(index), isSelected: multiple ? checked.contains(card.id) : model.selected == card.id
+                ).equatable()
                 if isInteractive {
                     row.contextMenu { Button("Record target") { menuTarget = card.id } }
                 } else {

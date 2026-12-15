@@ -66,12 +66,12 @@ struct LinuxDoSourceBadge: View {
     let source: LinuxDoBadgeSource
     var body: some View { EmptyView() }
 }
-struct XProjectsRow { let authorHandle: String }
+struct XProjectsRow: Equatable { let authorHandle: String }
 struct XProjectsMark: View {
     let pointSize: CGFloat
     var body: some View { EmptyView() }
 }
-struct SemanticSearchHit {
+struct SemanticSearchHit: Equatable {
     let displayScore: Double
     let reason: String
 }
