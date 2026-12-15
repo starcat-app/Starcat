@@ -553,25 +553,103 @@ private struct IndexedRemoteBlock: Sendable {
 /// 远程现场数据只做 15 分钟进程内缓存，不写 rag_chunks 或用户历史。
 actor RAGRemoteContextMemoryCache {
     static let shared = RAGRemoteContextMemoryCache()
-    private struct Entry { var block: RAGRemoteContextBlock; var expiresAt: Date }
+    private struct Entry {
+        let block: RAGRemoteContextBlock
+        let expiresAt: Date
+        let bytes: Int
+        var access: UInt64
+    }
+
     private var entries: [String: Entry] = [:]
     private let ttl: TimeInterval
+    private let countLimit: Int
+    private let byteLimit: Int
+    private var bytes = 0
+    private var access: UInt64 = 0
+    private var expiryTask: Task<Void, Never>?
+    private var nextExpiration: Date?
 
-    init(ttl: TimeInterval = 15 * 60) { self.ttl = ttl }
+    init(ttl: TimeInterval = 15 * 60, countLimit: Int = 128, byteLimit: Int = 8 * 1024 * 1024) {
+        self.ttl = ttl
+        self.countLimit = max(0, countLimit)
+        self.byteLimit = max(0, byteLimit)
+    }
 
     func value(for key: String, now: Date = Date()) -> RAGRemoteContextBlock? {
-        guard let entry = entries[key], entry.expiresAt > now else {
-            entries.removeValue(forKey: key)
-            return nil
+        if let nextExpiration, nextExpiration <= now {
+            expireEntries(at: now)
+            scheduleExpiration(relativeTo: now)
         }
+        guard let entry = entries[key] else { return nil }
+        access &+= 1
+        entries[key]?.access = access
         return entry.block
     }
 
     func insert(_ block: RAGRemoteContextBlock, for key: String, now: Date = Date()) {
-        entries[key] = Entry(block: block, expiresAt: now.addingTimeInterval(ttl))
+        expireEntries(at: now)
+        remove(key)
+        defer { scheduleExpiration(relativeTo: now) }
+        let cost = Self.estimatedBytes(of: block, key: key)
+        guard ttl > 0, countLimit > 0, cost <= byteLimit else { return }
+        while entries.count >= countLimit || bytes > byteLimit - cost {
+            guard let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key else { break }
+            remove(oldest)
+        }
+        access &+= 1
+        entries[key] = Entry(block: block, expiresAt: now.addingTimeInterval(ttl), bytes: cost, access: access)
+        bytes += cost
     }
 
-    func removeAll() { entries.removeAll() }
+    func removeAll() {
+        entries.removeAll()
+        bytes = 0
+        nextExpiration = nil
+        expiryTask?.cancel()
+        expiryTask = nil
+    }
+
+    private func remove(_ key: String) {
+        if let removed = entries.removeValue(forKey: key) { bytes -= removed.bytes }
+    }
+
+    private func expireEntries(at now: Date) {
+        let expired = entries.compactMap { $0.value.expiresAt <= now ? $0.key : nil }
+        for key in expired { remove(key) }
+    }
+
+    /// 一个定时任务只等最近过期的键，使工作台空闲时也会释放上下文。
+    private func scheduleExpiration(relativeTo now: Date) {
+        let deadline = entries.values.lazy.map(\.expiresAt).min()
+        guard nextExpiration != deadline else { return }
+        expiryTask?.cancel()
+        expiryTask = nil
+        nextExpiration = deadline
+        guard let deadline else { return }
+        expiryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSince(now))))
+            guard !Task.isCancelled else { return }
+            await self?.expireOnTimer(at: deadline)
+        }
+    }
+
+    private func expireOnTimer(at deadline: Date) {
+        guard nextExpiration == deadline else { return }
+        expireEntries(at: deadline)
+        scheduleExpiration(relativeTo: deadline)
+    }
+
+    /// 预算涵盖正文及可变长元数据，条目上限约束字典与固定字段开销。
+    private static func estimatedBytes(of block: RAGRemoteContextBlock, key: String) -> Int {
+        let fields = [
+            key, block.id, block.title, block.content, block.sourceURL?.absoluteString, block.errorMessage,
+            block.requestURL?.absoluteString, block.providerName, block.querySummary,
+        ]
+        return fields.reduce(0) { $0 + ($1?.utf8.count ?? 0) }
+            + block.resultPreviews.reduce(0) {
+                $0 + $1.title.utf8.count + $1.url.absoluteString.utf8.count + ($1.providerName?.utf8.count ?? 0)
+            }
+    }
 }
 
 enum GitHubRemoteContextError: Error, LocalizedError {
