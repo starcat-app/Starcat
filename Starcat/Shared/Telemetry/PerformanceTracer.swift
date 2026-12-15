@@ -55,7 +55,10 @@ enum PerformanceEvent: Sendable {
     case aboutWindowFirstFrame
     case repoDetailSelectionRequested
     case repoDetailFirstFrame
+    case repoDetailLibraryReady
+    case repoDetailWikiReady
     case readmeWebViewCreated
+    case readmeWebViewDocumentReady
     case readmeWebViewNavigationFinished
     case gitHubStarListAIGroupingRequested
     case gitHubStarListAIGroupingFirstFrame
@@ -203,8 +206,14 @@ final class PerformanceTracer: @unchecked Sendable {
             return "repo_detail.selection.requested"
         case .repoDetailFirstFrame:
             return "repo_detail.first_frame"
+        case .repoDetailLibraryReady:
+            return "repo_detail.library.ready"
+        case .repoDetailWikiReady:
+            return "repo_detail.wiki.ready"
         case .readmeWebViewCreated:
             return "readme.webview.created"
+        case .readmeWebViewDocumentReady:
+            return "readme.webview.document_ready"
         case .readmeWebViewNavigationFinished:
             return "readme.webview.navigation_finished"
         case .gitHubStarListAIGroupingRequested:

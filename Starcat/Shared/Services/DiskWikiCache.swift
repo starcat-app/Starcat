@@ -221,6 +221,42 @@ final class DiskWikiCache {
         }
     }
 
+    /// 详情只读路径把常规文件读取和解码移出主线程。遇到损坏时由现有同步入口复核并清理，
+    /// 让并发回填的新文件先通过解码检查，避免后台读到旧快照后删掉新写入。
+    func loadForDisplay(owner: String, repo: String) async -> WikiCacheSnapshot? {
+        guard !Task.isCancelled, let url = try? cacheFileURL(owner: owner, repo: repo) else { return nil }
+        let result = await Self.readForDisplay(at: url)
+        guard !Task.isCancelled else { return nil }
+        switch result {
+        case .snapshot(let snapshot): return snapshot
+        case .missing: return nil
+        case .corrupt: return load(owner: owner, repo: repo)
+        }
+    }
+
+    private enum DisplayRead: Sendable {
+        case snapshot(WikiCacheSnapshot)
+        case missing
+        case corrupt
+    }
+
+    @concurrent private nonisolated static func readForDisplay(at url: URL) async -> DisplayRead {
+        guard !Task.isCancelled else { return .missing }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return .missing
+        } catch {
+            AppLog.ai.warning("Wiki cache: read failed path=\(url.path, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            return .missing
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let snapshot = try? decoder.decode(WikiCacheSnapshot.self, from: data) else { return .corrupt }
+        return .snapshot(snapshot)
+    }
+
     // MARK: - 写
 
     /// 写入一份新快照（覆写同一 owner/repo 下旧文件）。
@@ -240,7 +276,7 @@ final class DiskWikiCache {
         NotificationCenter.default.post(
             name: .wikiCacheDidChange,
             object: self,
-            userInfo: ["owner": snapshot.owner, "repo": snapshot.repo]
+            userInfo: ["owner": snapshot.owner, "repo": snapshot.repo, "indexedLinks": snapshot.indexedLinks]
         )
     }
 
@@ -263,7 +299,7 @@ final class DiskWikiCache {
         NotificationCenter.default.post(
             name: .wikiCacheDidChange,
             object: self,
-            userInfo: ["owner": owner, "repo": repo]
+            userInfo: ["owner": owner, "repo": repo, "indexedLinks": [WikiLink]()]
         )
     }
 

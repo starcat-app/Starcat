@@ -2356,6 +2356,7 @@ struct ReadmeWebContentView: NSViewRepresentable {
                     guard let self, self.documentReadyToken == token else { return }
                     self.documentReadyToken = nil
                     self.diagnosticOperation?.event(phase: "bodyReady")
+                    PerformanceTracer.shared.mark(.readmeWebViewDocumentReady)
                     self.lastAppliedTranslationRevision = nil
                     self.applyTranslationRenderStateIfNeeded()
                     self.lastAppliedStarHistoryRevision = nil
