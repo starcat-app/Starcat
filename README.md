@@ -239,6 +239,7 @@ This repository is the macOS app. Starcat also has standalone repos for docs, di
 | [starcat-alfred-workflow](https://github.com/starcat-app/starcat-alfred-workflow) | Search local repos and GitHub from Alfred |
 | [starcat-utools-plugin](https://github.com/starcat-app/starcat-utools-plugin) | Search local repos and GitHub from uTools |
 | [starcat-raycast-extension](https://github.com/starcat-app/starcat-raycast-extension) | Search local repos and GitHub from Raycast |
+| [ReMynd](https://remyndai.com) | Local photographic memory for your Mac and your AI agents. |
 
 ### Self-hostable APIs
 
